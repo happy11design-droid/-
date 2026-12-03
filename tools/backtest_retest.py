@@ -586,7 +586,44 @@ def era_stage(data, build, days, ind, cache):
     IRX = cm.irx_daily()
     prev_of = {d: (days[k - 1] if k else None) for k, d in enumerate(days)}
 
-    def port(lo_, hi_, univ="all", block=None, sellall=None, cbk=None, switch=None, curve=None, stats=None, skip=None):
+    _mir = {}
+
+    def mir_of(t):
+        """買いの売買の真逆（同じ日に同じ値段で空売りし、同じ日に買い戻す）。損益は逆、往復のコストと貸株料（年1%）を引く"""
+        if id(t) not in _mir:
+            ks = sorted(t["path"])
+            n_ = len(ks)
+            _mir[id(t)] = {**t, "sym": t["sym"] + "（空売り）", "bypass": False,
+                           "path": {d_: max(0.01, 2 - v_ - 2 * COST - 0.01 * (i_ + 1) / 252) for i_, (d_, v_) in enumerate((x, t["path"][x]) for x in ks)}}
+        return _mir[id(t)]
+
+    def index_shorts(flags, n=4, borrow=0.01, idx="^SOX"):
+        """flags（合図の日の集合）が続く間、SOXの指数を空売りする売買（n枠分）。合図の翌日の寄り付きで入り、合図が消えた翌日の寄り付きで買い戻す。
+        SOXXは2001年からなので指数で計算し、往復のコストと貸株料（年1%）を引く"""
+        from backtest_lib import load_prices as _lp2
+        sx_ = _lp2(cache, idx)
+        D_, O_, C_ = sx_["date"], sx_["o"], sx_["c"]
+        out_, i_ = {}, 0
+        N_ = len(D_)
+        while i_ < N_ - 2:
+            if D_[i_] not in flags:
+                i_ += 1
+                continue
+            e_ = i_ + 1
+            j_ = e_
+            while j_ < N_ - 1 and D_[j_] in flags:
+                j_ += 1
+            x_ = min(j_ + 1, N_ - 1)
+            px_ = O_[e_] or C_[e_ - 1]
+            path_ = {D_[t_]: max(0.01, (2 - C_[t_] / px_) * (1 - COST) - borrow * (t_ - e_ + 1) / 252) for t_ in range(e_, x_)}
+            path_[D_[x_]] = max(0.01, (2 - (O_[x_] or C_[x_]) / px_) * (1 - COST) ** 2 - borrow * (x_ - e_) / 252)
+            for q_ in range(n):
+                out_.setdefault(D_[e_], []).append({"sym": f"{idx}空売り{q_ + 1}", "in": D_[e_], "out": D_[x_], "path": path_, "prio": -1,
+                                                    "rule": "S", "rs": 0, "ai": True, "bypass": True})
+            i_ = x_
+        return out_
+
+    def port(lo_, hi_, univ="all", block=None, sellall=None, cbk=None, switch=None, curve=None, stats=None, skip=None, extra=None, mirror=None):
         """univ: all＝全業種（後知恵なしの監視銘柄）、ai＝テーマの業種だけ。block(合図の日)→新しい買いを止める、sellall(前の日)→寄り付きで全部売る、
         cbk=(件数, 損の件数, 止める取引日)、switch(合図の日)→テーマの業種だけの形で、その日は全業種から買う（上がっている銘柄への乗り換え）"""
         dd = [d for d in days if lo_ <= d <= hi_]
@@ -619,9 +656,14 @@ def era_stage(data, build, days, ind, cache):
             held = still
             eq = cash + sum(h["size"] * h["v"] for h in held)
             ok_buy = k > 0 and k > until and not (block and pd_ and block(pd_))
-            if ok_buy:
+            # 2026-12-03: extra(日)＝枠が空いていれば止めている日でも入る売買（指数の空売り）、mirror(合図の日)＝その日の候補を買う代わりに空売り
+            ex_ = (extra or {}).get(d, []) if k > 0 else []
+            if ok_buy or ex_:
                 wide = univ == "all" or (switch and pd_ and switch(pd_))
-                cands = [t for t in by_in.get(d, []) if wide or t["ai"]]
+                cands = [t for t in by_in.get(d, []) if wide or t["ai"]] if ok_buy else []
+                if cands and mirror and pd_ and mirror(pd_):
+                    cands = [mir_of(t) for t in cands]
+                cands = cands + ex_
                 for t in sorted(cands, key=lambda t: (t["prio"], -t["rs"])):
                     if any(h["t"]["sym"] == t["sym"] for h in held):
                         continue
@@ -629,7 +671,7 @@ def era_stage(data, build, days, ind, cache):
                         continue
                     if len(held) >= SLOTS:
                         break
-                    if sum(1 for h in held if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= 2:
+                    if not t.get("bypass") and sum(1 for h in held if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= 2:
                         continue
                     size = min(eq / SLOTS, cash)
                     if size <= 0:
@@ -700,6 +742,21 @@ def era_stage(data, build, days, ind, cache):
                  ("SOXが下向きの50日線の下の日は逆張り（押し目・急落の底）だけ止める", {"skip": lambda t, d: t["rule"] in dip and d in sox50dn}),
                  ("下げ続けている銘柄は買わない＋損切りが3回続いたら20取引日止める", {"skip": lambda t, d: s_dn(t, d), "cbk": (3, 3, 20)}),
                  ("③特殊な下げの印の間は止める＋損切りが3回続いたら20取引日止める", {"block": lambda d: d in f3, "cbk": (3, 3, 20)})]
+    if os.environ.get("BT_ERA_SET") == "short":
+        # 2026-12-03 ユーザーの指示「真逆の事、空売りしていれば大儲けしているのでは？逆に儲からないなら何故儲からないのか確認して儲かるように改善して」
+        from backtest_lib import load_prices as _lp
+        _sx = _lp(cache, "^SOX")
+        _m50 = cm.sma_list(_sx["c"], 50)
+        sox50dn = {_sx["date"][k] for k in range(len(_sx["c"])) if k >= 60 and _m50[k] is not None and _m50[k - 10] is not None
+                   and _sx["c"][k] < _m50[k] and _m50[k] < _m50[k - 10]}
+        sh50, sh5 = index_shorts(sox50dn), index_shorts(f5)
+        always = lambda d: True
+        FORMS = [FORMS[0],
+                 ("いつも真逆（候補を全部、買う代わりに空売り）", {"mirror": always}),
+                 ("SOXが下向きの50日線の下の日は、候補を買う代わりに空売り（真逆）", {"mirror": lambda d: d in sox50dn}),
+                 ("SOXが下向きの50日線の下の日は買いを止め、空いた枠でSOXを空売り", {"block": lambda d: d in sox50dn, "extra": sh50}),
+                 ("⑤SOXが下向きの200日線の下の日は買いを止め、空いた枠でSOXを空売り", {"block": lambda d: d in f5, "extra": sh5}),
+                 ("SOXが下向きの50日線の下の日は買いを止めるだけ（空売りなし。比べる元）", {"block": lambda d: d in sox50dn})]
     EPI = [("ITバブルの崩壊 2000-03〜2002-10", "2000-03-10", "2002-10-09"), ("2003〜2006年", "2003-01-02", "2006-12-29"),
            ("金融危機 2007-10〜2009-03", "2007-10-09", "2009-03-09"), ("2009-03〜2012年", "2009-03-10", "2012-12-31"),
            ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年", "2022-01-03", "2022-12-30"), ("2023年〜", "2023-01-03", "2026-12-31"),
