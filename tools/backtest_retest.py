@@ -757,6 +757,36 @@ def era_stage(data, build, days, ind, cache):
                  ("SOXが下向きの50日線の下の日は買いを止め、空いた枠でSOXを空売り", {"block": lambda d: d in sox50dn, "extra": sh50}),
                  ("⑤SOXが下向きの200日線の下の日は買いを止め、空いた枠でSOXを空売り", {"block": lambda d: d in f5, "extra": sh5}),
                  ("SOXが下向きの50日線の下の日は買いを止めるだけ（空売りなし。比べる元）", {"block": lambda d: d in sox50dn})]
+    if os.environ.get("BT_ERA_SET") == "ls":
+        # 2026-12-03: 1b の「下げの合図の日だけ逆（弱い銘柄を買い・強い銘柄を空売り）」を、今のルールの空いた資金に入れた場合
+        import backtest_ls
+        sl_t, dn50 = backtest_ls.sleeve_curve(globals()["CTXG"], cache, "テーマ", 5)
+        sl_a, _ = backtest_ls.sleeve_curve(globals()["CTXG"], cache, "全業種", 5)
+
+        def sleeve_trades(sl):
+            out_, ds_ = {}, sorted(sl)
+            i_ = 0
+            while i_ < len(ds_) - 1:
+                if ds_[i_] not in dn50:
+                    i_ += 1
+                    continue
+                j_ = i_
+                while j_ < len(ds_) - 1 and ds_[j_] in dn50:
+                    j_ += 1
+                e_, x_ = ds_[i_ + 1], ds_[min(j_ + 1, len(ds_) - 1)]   # 合図の次の日の寄り付き〜合図が消えた次の日の寄り付き
+                b_ = sl[ds_[i_]]
+                path_ = {d_: sl[d_] / b_ for d_ in ds_ if e_ <= d_ <= x_}
+                for q_ in range(4):
+                    out_.setdefault(e_, []).append({"sym": f"逆の売買{q_ + 1}", "in": e_, "out": x_, "path": path_, "prio": -1, "rule": "S",
+                                                    "rs": 0, "ai": True, "bypass": True})
+                i_ = j_ + 1
+            return out_
+        st_, sa_ = sleeve_trades(sl_t), sleeve_trades(sl_a)
+        FORMS = [FORMS[0],
+                 ("SOXが下向きの50日線の下の日は買いを止めるだけ", {"block": lambda d: d in dn50}),
+                 ("買いを止め、空いた資金で逆の売買（テーマ: RS下位5を買い・上位5を空売り）", {"block": lambda d: d in dn50, "extra": st_}),
+                 ("買いを止め、空いた資金で逆の売買（全業種: RS下位5を買い・上位5を空売り）", {"block": lambda d: d in dn50, "extra": sa_}),
+                 ("買いは今のまま、空いた資金だけ逆の売買（テーマ）", {"extra": st_})]
     EPI = [("ITバブルの崩壊 2000-03〜2002-10", "2000-03-10", "2002-10-09"), ("2003〜2006年", "2003-01-02", "2006-12-29"),
            ("金融危機 2007-10〜2009-03", "2007-10-09", "2009-03-09"), ("2009-03〜2012年", "2009-03-10", "2012-12-31"),
            ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年", "2022-01-03", "2022-12-30"), ("2023年〜", "2023-01-03", "2026-12-31"),
@@ -834,7 +864,7 @@ def main():
     r.add_argument("--etf", default=None, help="etf2x: 2倍ETFにする銘柄（カンマ区切り）。省略すると backtest_2x.HAS_2X")
     r.add_argument("--drag", default=None, help="etf2x: 2倍ETFの目減り（年率）。数値なら全部同じ、'measured' なら 新分析ツール/2倍ETFの対応表.json の実測（ないものは0.12）")
     r.add_argument("--tag", default="", help="etf2x: 結果のファイル名と見出しに付ける名前（例: ムームー証券）")
-    r.add_argument("--stage", default="all", choices=("sell", "combo", "half", "filter", "rule", "stats", "dd", "robust", "earn", "realized", "etf2x", "etfrule", "weinstein", "rsi", "pivot", "exits", "pullback", "recover", "prio", "slope", "slope2", "slope3", "swap", "premium", "hot", "hotyear", "ideas", "theme", "halfadd", "replay", "stopcheck", "actual", "stopfreq", "themedrop", "crashstops", "ddsize", "shock", "parity", "audit", "opt1", "opt2", "sigcount", "era", "all"))
+    r.add_argument("--stage", default="all", choices=("ls", "sell", "combo", "half", "filter", "rule", "stats", "dd", "robust", "earn", "realized", "etf2x", "etfrule", "weinstein", "rsi", "pivot", "exits", "pullback", "recover", "prio", "slope", "slope2", "slope3", "swap", "premium", "hot", "hotyear", "ideas", "theme", "halfadd", "replay", "stopcheck", "actual", "stopfreq", "themedrop", "crashstops", "ddsize", "shock", "parity", "audit", "opt1", "opt2", "sigcount", "era", "all"))
     r.add_argument("--keep-open", action="store_true", help="データの最終日までに売りが来ていない売買も最終日の終値で数える（2026-10-16 の点検。以前は数えなかった）")
     r.add_argument("--overlap", action="store_true", help="同じ銘柄の売買を持っている間の合図も数える（2026-10-16 の点検。以前は数えなかった）")
     r.add_argument("--recdir", default=None, help="parity: 毎朝の record.json を置いたディレクトリ")
@@ -855,6 +885,7 @@ def main():
         bs.liquid = _liq_dollar
     ctx = cb.setup(a.cache, with_parts=False)
     data, members, ind, days, G, end = (ctx[k] for k in ("data", "members", "ind", "days", "G", "end"))
+    globals()["CTXG"] = ctx   # 2026-12-03: era の BT_ERA_SET=ls で構成銘柄の表を使う
     if a.watch87:   # 今のテーマ監視銘柄（87銘柄）だけにルールを当てる（2026-10-14 ユーザーの指示。後知恵あり）
         import re as re_
         md = open(os.path.join(os.path.dirname(OUTDIR.rstrip("/")), "テーマ監視銘柄.md"), encoding="utf-8").read()
@@ -1187,6 +1218,9 @@ def main():
         o_ = [port(trs, s0 + k, oos_lo, days[-1])[0] for k in range(n)]
         return {"all": cb.med([x[0] for x in a_]), "mdd": cb.med([x[1] for x in a_]), "is": cb.med(i_), "oos": cb.med(o_)}
 
+    if a.stage == "ls":    # 2026-12-03: 買いと空売りを同時に持つ形・毎日買いか空売りかを決める1日スイング（tools/backtest_ls.py）
+        import backtest_ls
+        return backtest_ls.run(ctx, a.cache, globals().get("W87G"))
     if a.stage == "era":   # 2026-11-22: 長い下げを含む期間で、止める形・静観・乗り換えを確かめる（検証案B・C）
         return era_stage(data, build, days, ind, a.cache)
     cur_tr = build()
