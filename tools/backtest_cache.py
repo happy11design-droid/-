@@ -164,8 +164,37 @@ def trim_open_day():
     print(f"引け前のため {d} の行を外した: {n} 銘柄", flush=True)
 
 
+WATCH_INDEX = ["SPY", "QQQ", "^GSPC", "^NDX", "^SOX", "SOXX", "^VIX", "^IRX"]
+
+
+def watch_syms(rec_dir=None):
+    """監視の87銘柄・指数と、毎朝の記録（record.json）に出た候補・保有の銘柄（2026-12-03: どのセッションでも候補の検証ができるように）"""
+    import re as _re
+    out = set(WATCH_INDEX)
+    wl = os.path.join(ROOT, "新分析ツール", "テーマ監視銘柄.md")
+    if os.path.exists(wl):
+        for line in open(wl, encoding="utf-8"):
+            m = _re.match(r"^\| ([A-Z][A-Z.]*) \|", line)
+            if m:
+                out.add(m.group(1))
+    if rec_dir:
+        for f in glob.glob(os.path.join(rec_dir, "**", "*.json"), recursive=True):
+            try:
+                r = json.load(open(f, encoding="utf-8"))
+            except (ValueError, OSError):
+                continue
+            if isinstance(r, dict):
+                for k in ("candidates", "holdings", "omitted"):
+                    for c in r.get(k) or []:
+                        if isinstance(c, dict) and c.get("sym"):
+                            out.add(c["sym"])
+    return sorted(out)
+
+
 def cmd_refresh(a):
     syms = sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(CACHE, "prices", "*.json")))
+    if getattr(a, "watch", False) or getattr(a, "records", None):   # 2026-12-03: 監視銘柄と記録の銘柄だけ取り直す（数分）
+        syms = watch_syms(a.records)
     until = a.until or open_day() or "9999-12-31"
     n, m = fetch_syms(syms, force=True, until=until)
     print(f"取り直し {n}/{m}（{until} より前まで）")
@@ -317,6 +346,8 @@ def main():
     sub.add_parser("build")
     r = sub.add_parser("refresh")
     r.add_argument("--until", help="この日付より前の行だけ入れる（既定: 今日。米国の引け前に取ると今日の値が途中の値になるため）")
+    r.add_argument("--watch", action="store_true", help="監視の87銘柄と指数だけ取り直す（全部は数十分かかる）")
+    r.add_argument("--records", help="毎朝の記録（record.json）のディレクトリ。そこに出た候補・保有の銘柄も取り直す（--watch と一緒に使う）")
     sub.add_parser("save")
     rs = sub.add_parser("restore")
     rs.add_argument("--keep", action="store_true", help="今のデータを消さずに上書きする")

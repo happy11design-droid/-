@@ -163,6 +163,32 @@ def cand_rows(scan):
     return out
 
 
+def rule_sells(verdicts):
+    """判定のまとめの「保有銘柄」の表から、ルールの判定が売り（損切り・手じまい・半分売り）の行を [(銘柄, 理由)] で返す。
+    2026-12-03: 上の要約に「売り（保有中・著者の判定）」しか出ておらず、SNDK・AMD が損切り価格を割っていても
+    携帯のページの一番上は「売り: なし」だった（ルールの売りは下の表にだけあった）。ルールの売りも一番上に出す"""
+    out, head = [], None
+    for line in verdicts.splitlines():
+        if not line.startswith("|"):
+            head = None if not line.strip() else head
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if "ルールの判定" in cells and "銘柄" in cells:
+            head = cells
+            continue
+        if head is None or all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c) or len(cells) != len(head):
+            continue
+        r = dict(zip(head, cells))
+        v = r.get("ルールの判定", "").replace("*", "")
+        if "判定不可" in v:   # 株価が取れず判定できない保有も一番上に出す（2026-12-03）
+            out.append((r.get("銘柄", ""), "株価取得不可・判定不可"))
+        elif "売り" in v and "保有" not in v:
+            why = r.get("ルールの判定の理由", "")
+            kind = "損切り" if "損切り" in why else "半分売り" if "半分" in v else "手じまい"
+            out.append((r.get("銘柄", ""), kind))
+    return out
+
+
 def order_plan(od):
     """注文の目安の文から、何を・どの注文で・いくつ・いくらで買うかを取り出す（2026-10-06 ユーザーの指示）"""
     etf = re.search(r"2倍ETFで買う: ([A-Z]+)", od)
@@ -227,6 +253,12 @@ def main():
     stage = rec.get("theme_stage") or "記録なし"
     w('<div class="summary">')
     w(f'<div class="row"><span class="label">テーマの局面</span><span>{inline(stage)}</span></div>')
+    rs_ = rule_sells(verdicts)
+    if rs_:   # 2026-12-03: ルールの売り（損切り・手じまい）を一番上に。著者の判定（早めの手じまいだけを判定）とは別に成立している
+        w(f'<div class="row"><span class="label">売り（ルール）</span><span class="pill bad">'
+          f'{html.escape("、".join(f"{s}（{k}）" for s, k in rs_))}</span></div>')
+        w('<p class="note">損切り・ルールの手じまいの条件が成立している。著者の判定は「ルールより早く手じまう理由」だけを見るので、'
+          '著者が【保有継続】でもルールの売りは消えない。</p>')
     if warn:
         cls = "bad" if "出ている" in warn.group(1) and "出ていない" not in warn.group(1) else "good"
         w(f'<div class="row"><span class="label">早めの警告</span><span class="pill {cls}">{html.escape(warn.group(1))}</span></div>')

@@ -586,7 +586,7 @@ def era_stage(data, build, days, ind, cache):
     IRX = cm.irx_daily()
     prev_of = {d: (days[k - 1] if k else None) for k, d in enumerate(days)}
 
-    def port(lo_, hi_, univ="all", block=None, sellall=None, cbk=None, switch=None, curve=None, stats=None):
+    def port(lo_, hi_, univ="all", block=None, sellall=None, cbk=None, switch=None, curve=None, stats=None, skip=None):
         """univ: all＝全業種（後知恵なしの監視銘柄）、ai＝テーマの業種だけ。block(合図の日)→新しい買いを止める、sellall(前の日)→寄り付きで全部売る、
         cbk=(件数, 損の件数, 止める取引日)、switch(合図の日)→テーマの業種だけの形で、その日は全業種から買う（上がっている銘柄への乗り換え）"""
         dd = [d for d in days if lo_ <= d <= hi_]
@@ -624,6 +624,8 @@ def era_stage(data, build, days, ind, cache):
                 cands = [t for t in by_in.get(d, []) if wide or t["ai"]]
                 for t in sorted(cands, key=lambda t: (t["prio"], -t["rs"])):
                     if any(h["t"]["sym"] == t["sym"] for h in held):
+                        continue
+                    if skip and skip(t, pd_):   # 2026-12-03: 合図の日の形で、その売買だけ買わない
                         continue
                     if len(held) >= SLOTS:
                         break
@@ -672,6 +674,32 @@ def era_stage(data, build, days, ind, cache):
                  ("損切りが3回続いたら20取引日止める＋①の日は全業種から買う", {"cbk": (3, 3, 20), "switch": sw1}),
                  ("損切りが3回続いたら20取引日止める＋⑤の日は全業種から買う", {"cbk": (3, 3, 20), "switch": lambda d: d in f5}),
                  ("⑤の日は全業種から買う", {"switch": lambda d: d in f5})]
+    if os.environ.get("BT_ERA_SET") == "1203":
+        # 2026-12-03 ユーザーの指示「ルールを変更するためにはまず年率および下落率が改善されるのか検証して」「下がり続けてるなら買ってはいけないのでは？」
+        # 前の回答で出した案（A＝⑤、損切りが続いたら止める）と、下げ続けている間は買わない形を、同じ土台で年率と最大下落率で比べる
+        from backtest_lib import load_prices as _lp
+        _sx = _lp(cache, "^SOX")
+        _m50 = cm.sma_list(_sx["c"], 50)
+        sox50dn = {_sx["date"][k] for k in range(len(_sx["c"])) if k >= 60 and _m50[k] is not None and _m50[k - 10] is not None
+                   and _sx["c"][k] < _m50[k] and _m50[k] < _m50[k - 10]}
+
+        def s_dn(t, d):   # その銘柄が合図の日（買う前の日）に50日線より下で、50日線が10取引日前より下（下げ続けている）
+            s_ = data[t["sym"]]
+            k = ix(t["sym"], d)
+            if k is None or k < 60:
+                return False
+            c_ = s_["c"]
+            m = sum(c_[k - 49:k + 1]) / 50
+            return c_[k] < m and m < sum(c_[k - 59:k - 9]) / 50
+        dip = ("B", "C")
+        FORMS = [FORMS[0], FORMS[3], FORMS[5], FORMS[6],
+                 ("損切りが3回続いたら10取引日止める", {"cbk": (3, 3, 10)}),
+                 ("下げ続けている銘柄（下向きの50日線の下）は買わない", {"skip": lambda t, d: s_dn(t, d)}),
+                 ("下げ続けている銘柄は逆張り（押し目・急落の底）だけ買わない", {"skip": lambda t, d: t["rule"] in dip and s_dn(t, d)}),
+                 ("SOXが下向きの50日線の下の日は新しい買いを止める", {"block": lambda d: d in sox50dn}),
+                 ("SOXが下向きの50日線の下の日は逆張り（押し目・急落の底）だけ止める", {"skip": lambda t, d: t["rule"] in dip and d in sox50dn}),
+                 ("下げ続けている銘柄は買わない＋損切りが3回続いたら20取引日止める", {"skip": lambda t, d: s_dn(t, d), "cbk": (3, 3, 20)}),
+                 ("③特殊な下げの印の間は止める＋損切りが3回続いたら20取引日止める", {"block": lambda d: d in f3, "cbk": (3, 3, 20)})]
     EPI = [("ITバブルの崩壊 2000-03〜2002-10", "2000-03-10", "2002-10-09"), ("2003〜2006年", "2003-01-02", "2006-12-29"),
            ("金融危機 2007-10〜2009-03", "2007-10-09", "2009-03-09"), ("2009-03〜2012年", "2009-03-10", "2012-12-31"),
            ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年", "2022-01-03", "2022-12-30"), ("2023年〜", "2023-01-03", "2026-12-31"),

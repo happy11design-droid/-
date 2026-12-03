@@ -297,6 +297,13 @@ def cmd_review(a):
             w("\n" + paper_track.section(a.dir, paper_track.START, CAPITAL))
         except Exception as e_:   # 週次レビューを止めない
             w(f"\n## 7. 並行記録（同じ日に始めた仮の資金）\n\n計算できなかった（{type(e_).__name__}: {e_}）")
+        # 日ごとに候補を全部買った場合（今日まで持つ・ルールどおり）。2026-12-03 ユーザーの指示
+        # 「10月1日の候補を買って本日までの成績、10月2日から…を続けた時に判定が正しいのか」
+        try:
+            import candidate_cohorts as cc_
+            w("\n" + cc_.section(cc_.compute(cc_.load_records(a.dir), lambda s_: data.get(s_) or fetch_daily(s_))))
+        except Exception as e_:   # 週次レビューを止めない
+            w(f"\n## 8. 日ごとに候補を買った場合\n\n計算できなかった（{type(e_).__name__}: {e_}）")
     slip_text, alert = slippage(a.dir)
     if a.slip_out:
         open(a.slip_out, "w", encoding="utf-8").write(slip_text)     # 記録はいつも残す
