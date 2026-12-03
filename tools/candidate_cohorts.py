@@ -19,7 +19,7 @@
   `python3 tools/backtest_cache.py restore` で戻す）を使う。--cache は Yahoo を使わずデータだけで計算する（Yahoo に届かないセッション用）。
   データは週次レビュー（土曜のRoutine）が `backtest_cache.py refresh --watch --records` と `save` で新しくする（手順書 2-3）。
 どのセッションでも:
-  git fetch origin claude/ecstatic-tesla-660dhs && mkdir -p /tmp/rec && git archive origin/claude/ecstatic-tesla-660dhs テーマ監視 | tar -x -C /tmp/rec
+  git fetch origin claude/ecstatic-tesla-660dhs && mkdir -p /tmp/rec && git archive FETCH_HEAD テーマ監視 | tar -x -C /tmp/rec
   python3 tools/backtest_cache.py restore && python3 tools/candidate_cohorts.py /tmp/rec/テーマ監視 --cache --out /tmp/cohorts.md
 """
 import argparse
