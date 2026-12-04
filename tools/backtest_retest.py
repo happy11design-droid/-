@@ -623,7 +623,7 @@ def era_stage(data, build, days, ind, cache):
             i_ = x_
         return out_
 
-    def port(lo_, hi_, univ="all", block=None, sellall=None, cbk=None, switch=None, curve=None, stats=None, skip=None, extra=None, mirror=None):
+    def port(lo_, hi_, univ="all", block=None, sellall=None, cbk=None, switch=None, curve=None, stats=None, skip=None, extra=None, mirror=None, xform=None):
         """univ: all＝全業種（後知恵なしの監視銘柄）、ai＝テーマの業種だけ。block(合図の日)→新しい買いを止める、sellall(前の日)→寄り付きで全部売る、
         cbk=(件数, 損の件数, 止める取引日)、switch(合図の日)→テーマの業種だけの形で、その日は全業種から買う（上がっている銘柄への乗り換え）"""
         dd = [d for d in days if lo_ <= d <= hi_]
@@ -663,6 +663,8 @@ def era_stage(data, build, days, ind, cache):
                 cands = [t for t in by_in.get(d, []) if wide or t["ai"]] if ok_buy else []
                 if cands and mirror and pd_ and mirror(pd_):
                     cands = [mir_of(t) for t in cands]
+                if cands and xform:   # 2026-12-04: 合図の売買を別の売買に置き換える（空売りN日→買い）
+                    cands = [x_ for x_ in (xform(t, uk_of(univ)) for t in cands) if x_]
                 cands = cands + ex_
                 for t in sorted(cands, key=lambda t: (t["prio"], -t["rs"])):
                     if any(h["t"]["sym"] == t["sym"] for h in held):
@@ -787,14 +789,201 @@ def era_stage(data, build, days, ind, cache):
                  ("買いを止め、空いた資金で逆の売買（テーマ: RS下位5を買い・上位5を空売り）", {"block": lambda d: d in dn50, "extra": st_}),
                  ("買いを止め、空いた資金で逆の売買（全業種: RS下位5を買い・上位5を空売り）", {"block": lambda d: d in dn50, "extra": sa_}),
                  ("買いは今のまま、空いた資金だけ逆の売買（テーマ）", {"extra": st_})]
+    uk_of = lambda u: u
+    if os.environ.get("BT_ERA_SET") == "seq":
+        # 2026-12-04 ユーザーの指示「空売りは５日まで行なってそれ以降は買いにするなど一番勝率が高い日数で検証して。
+        # 空売りは１日から数日だけのスイングトレードと言いませんでしたか？」
+        # 今のルールの買いの合図が出た銘柄を、すぐ買わずに、まず N 日（1〜5）空売りし、その後に買う。日数は固定と、過去の勝率で選ぶ形（後知恵なし）
+        from backtest_lib import load_prices as _lp
+        _sx = _lp(cache, "^SOX")
+        _m50 = cm.sma_list(_sx["c"], 50)
+        sox50dn = {_sx["date"][k] for k in range(len(_sx["c"])) if k >= 60 and _m50[k] is not None and _m50[k - 10] is not None
+                   and _sx["c"][k] < _m50[k] and _m50[k] < _m50[k - 10]}
+        BOR = 0.01 / 252
+
+        def s_dn(sym, k):
+            c_ = data[sym]["c"]
+            if k is None or k < 60:
+                return False
+            m = sum(c_[k - 49:k + 1]) / 50
+            return c_[k] < m and m < sum(c_[k - 59:k - 9]) / 50
+
+        _seq = {}
+
+        def seq_of(t, N, M=None):
+            """t の入る日・値段で N 日空売りし、N 日目の寄り付きで買い戻して買いに替え、今のルールの売りの日（M があれば M 日後）の寄り付きで売る。
+            空売りは入った値段の15%上の終値で、買いは買った値段の15%下の終値で、翌日の寄り付きに手じまう。戻り値: (売買, 空売りの部分の損益, 全体の損益, 終わった日)"""
+            key = (id(t), N, M)
+            if key in _seq:
+                return _seq[key]
+            sym = t["sym"]
+            s_ = data[sym]
+            o_, c_, D_ = s_["o"], s_["c"], s_["date"]
+            i0, i1 = ix(sym, t["in"]), ix(sym, t["out"])
+            r = None
+            if i0 is not None and i1 is not None and i1 > i0 and t["path"].get(t["in"]):
+                px = (1 - COST) * c_[i0] / t["path"][t["in"]]
+                n_ = len(D_)
+                path = {}
+                jc = min(i0 + N, n_ - 1)
+                j = i0
+                while j < jc:
+                    path[D_[j]] = (2 - c_[j] / px) * (1 - COST) - BOR * (j - i0 + 1)
+                    if c_[j] >= px * 1.15 and j + 1 < jc:
+                        jc = j + 1
+                        break
+                    j += 1
+                pc = o_[jc] or c_[jc - 1]
+                vs = (2 - pc / px) * (1 - COST) ** 2 - BOR * (jc - i0)
+                jx = i1 if M is None else min(jc + M, n_ - 1)
+                if jx <= jc:
+                    path[D_[jc]] = vs
+                    v_end, d_end = vs, D_[jc]
+                else:
+                    sh = vs * (1 - COST) / pc
+                    j = jc
+                    while j < jx:
+                        path[D_[j]] = sh * c_[j]
+                        if c_[j] <= pc * 0.85 and j + 1 < jx:
+                            jx = j + 1
+                            break
+                        j += 1
+                    path[D_[jx]] = sh * (o_[jx] or c_[jx - 1]) * (1 - COST)
+                    v_end, d_end = path[D_[jx]], D_[jx]
+                r = ({**t, "path": path, "out": d_end}, vs - 1, v_end - 1, d_end)
+            _seq[key] = r
+            return r
+
+        NS = [0, 1, 2, 3, 4, 5]
+        # 過去の勝率（その日より前に終わった合図だけ）で N を選ぶ。gk＝分け方（None＝全部まとめる、"sit"＝銘柄の下げ×SOXの下げ）
+        allt = sorted(trs, key=lambda t: t["in"])
+        sit_of = {}
+        for t in allt:
+            k_ = ix(t["sym"], t["in"])
+            pdk = k_ - 1 if k_ else None
+            sit_of[id(t)] = (s_dn(t["sym"], pdk), prev_of.get(t["in"]) in sox50dn)
+
+        def outcome(t, N):
+            if N == 0:
+                return (None, t["path"][t["out"]] - 1 if t["path"].get(t["out"]) else None, t["out"])
+            r = seq_of(t, N)
+            return (r[1], r[2], r[3]) if r else (None, None, None)
+
+        def chooser(uk, mode, gk):
+            """mode: plan＝合図から売りまでの全体の勝率が一番高い N、short＝空売りの部分の勝率が一番高い N（55%未満ならすぐ買う）"""
+            ch = {}
+            done = []   # (終わった日, 分け方, N, 空売りの損益, 全体の損益)
+            for t in allt:
+                if uk == "ai" and not t["ai"]:
+                    continue
+                for N in NS:
+                    sr, pr, de = outcome(t, N)
+                    if pr is not None:
+                        done.append((de, sit_of[id(t)] if gk else None, N, sr, pr, t["in"]))
+            done.sort(key=lambda x: x[0])
+            cnt = {}
+            p = 0
+            for t in allt:
+                if uk == "ai" and not t["ai"]:
+                    continue
+                while p < len(done) and done[p][0] < t["in"]:
+                    _, g, N, sr, pr, _ = done[p]
+                    a = cnt.setdefault((g, N), [0, 0, 0, 0.0])
+                    a[0] += 1
+                    a[1] += pr > 0
+                    a[2] += (sr is not None and sr > 0)
+                    a[3] += pr
+                    p += 1
+                g = sit_of[id(t)] if gk else None
+                best, bv = 0, None
+                for N in NS:
+                    a = cnt.get((g, N))
+                    if not a or a[0] < 30:
+                        continue
+                    if mode == "plan":
+                        v = (a[1] / a[0], a[3] / a[0])
+                    else:
+                        if N == 0:
+                            continue
+                        v = (a[2] / a[0], a[3] / a[0])
+                    if bv is None or v > bv:
+                        best, bv = N, v
+                if mode == "short" and (bv is None or bv[0] < 0.55):
+                    best = 0
+                ch[id(t)] = best
+            return ch
+
+        CH = {(uk, m, g): chooser(uk, m, g) for uk in ("all", "ai") for m in ("plan", "short") for g in (False, True)}
+        uk_of = lambda u: "ai" if u == "ai" else "all"
+
+        def xf_fixed(N, M=None):
+            def f(t, uk):
+                if N == 0:
+                    return t
+                r = seq_of(t, N, M)
+                return r[0] if r else t
+            return f
+
+        def xf_choose(m, g):
+            def f(t, uk):
+                N = CH[(uk, m, g)].get(id(t), 0)
+                if N == 0:
+                    return t
+                r = seq_of(t, N)
+                return r[0] if r else t
+            return f
+        FORMS = [FORMS[0]] + [(f"合図の後 {N}日空売り → その後は買い（今のルールの売りの日まで）", {"xform": xf_fixed(N)}) for N in (1, 2, 3, 4, 5)] + [
+            ("合図の後 5日空売り → その後10日買う", {"xform": xf_fixed(5, 10)}),
+            ("合図の後 3日空売り → その後10日買う", {"xform": xf_fixed(3, 10)}),
+            ("合図の後 5日空売りだけ（買わない）", {"xform": xf_fixed(5, 0)}),
+            ("合図の後 2日空売りだけ（買わない）", {"xform": xf_fixed(2, 0)}),
+            ("日数を過去の勝率で選ぶ（0〜5日。合図から売りまでの勝率が一番高い日数）", {"xform": xf_choose("plan", False)}),
+            ("日数を過去の空売りの勝率で選ぶ（勝率55%以上のときだけ空売り、ほかはすぐ買う）", {"xform": xf_choose("short", False)}),
+            ("状況ごとに日数を過去の勝率で選ぶ（銘柄が下げ続けているか×SOXが下げているか）", {"xform": xf_choose("plan", True)}),
+            ("状況ごとに過去の空売りの勝率で選ぶ（55%以上のときだけ空売り）", {"xform": xf_choose("short", True)})]
+        # 何日の空売りが一番勝率が高いか（合図ごと。2015年〜の全部と今回）
+        SEQTAB = []
+        for uk, un_ in (("all", "全業種"), ("ai", "テーマの業種")):
+            for per, a_, b_ in (("2015年〜の全部", "2015-01-02", "2099-12-31"), ("今回 2026-10-01〜", "2026-10-01", "2099-12-31")):
+                for gname, gf in (("全部", lambda t: True), ("銘柄が下げ続けている", lambda t: sit_of[id(t)][0]), ("SOXが下げている", lambda t: sit_of[id(t)][1]),
+                                  ("どちらでもない", lambda t: not sit_of[id(t)][0] and not sit_of[id(t)][1])):
+                    ts = [t for t in allt if a_ <= t["in"] <= b_ and (uk == "all" or t["ai"]) and gf(t)]
+                    cells = []
+                    for N in NS:
+                        o_ = [outcome(t, N) for t in ts]
+                        o_ = [x for x in o_ if x[1] is not None]
+                        if not o_:
+                            cells.append("-")
+                            continue
+                        pw = sum(1 for x in o_ if x[1] > 0) / len(o_)
+                        pm = sum(x[1] for x in o_) / len(o_)
+                        if N:
+                            sw_ = sum(1 for x in o_ if x[0] is not None and x[0] > 0) / len(o_)
+                            sm_ = sum(x[0] for x in o_ if x[0] is not None) / len(o_)
+                            cells.append(f"空売り {sw_ * 100:.0f}%（{sm_ * 100:+.1f}%）・全体 {pw * 100:.0f}%（{pm * 100:+.1f}%）")
+                        else:
+                            cells.append(f"全体 {pw * 100:.0f}%（{pm * 100:+.1f}%）")
+                    SEQTAB.append(f"| {un_} | {per} | {gname} | {len(ts)} | " + " | ".join(cells) + " |")
+        globals()["SEQTAB"] = SEQTAB
     EPI = [("ITバブルの崩壊 2000-03〜2002-10", "2000-03-10", "2002-10-09"), ("2003〜2006年", "2003-01-02", "2006-12-29"),
            ("金融危機 2007-10〜2009-03", "2007-10-09", "2009-03-09"), ("2009-03〜2012年", "2009-03-10", "2012-12-31"),
            ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年", "2022-01-03", "2022-12-30"), ("2023年〜", "2023-01-03", "2026-12-31"),
            ("今回 2026-10-01〜", "2026-10-01", "2026-12-31")]
+    if os.environ.get("BT_ERA_SET") == "seq":
+        EPI = [("今回 2026-10-01〜", "2026-10-01", "2026-12-31"), ("2015〜16年の下げ", "2015-07-20", "2016-02-11"), ("2018年末の下げ", "2018-10-01", "2018-12-24"),
+               ("コロナの下げ", "2020-02-19", "2020-03-23"), ("2022年の下げ", "2022-01-03", "2022-10-13"), ("2024年夏の下げ", "2024-07-10", "2024-08-07"),
+               ("2025年春の下げ", "2025-02-19", "2025-04-08"), ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年〜", "2022-01-03", "2026-12-31")]
     EPI = [e for e in EPI if e[1] >= lo and e[1] <= hi]
     L = []
     w = L.append
     w(f"## {label}\n")
+    if globals().get("SEQTAB"):
+        w("### 合図の後、何日空売りすると勝率が一番高いか（合図ごとの勝率（平均の損益）。空売り＝空売りの部分、全体＝合図から売りまで。0日＝今のルール）\n")
+        w("| 監視銘柄 | 期間 | 状況（合図の前の日） | 合図の数 | 0日 | 1日 | 2日 | 3日 | 4日 | 5日 |")
+        w("|---|---|---|---|---|---|---|---|---|---|")
+        for l_ in globals()["SEQTAB"]:
+            w(l_)
+        w("")
     w(f"- 期間 {dd_all[0]}〜{dd_all[-1]}。売買の候補 {len(trs)}件（全業種）、うちテーマの業種 {sum(1 for t in trs if t['ai'])}件。合図の出ていた日の割合: "
       + "、".join(f"{k} {sum(1 for d in dd_all if d in v) / len(dd_all) * 100:.0f}%" for k, v in FL.items()))
     for un, uk in UNIVS:
