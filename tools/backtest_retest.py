@@ -790,7 +790,7 @@ def era_stage(data, build, days, ind, cache):
                  ("買いを止め、空いた資金で逆の売買（全業種: RS下位5を買い・上位5を空売り）", {"block": lambda d: d in dn50, "extra": sa_}),
                  ("買いは今のまま、空いた資金だけ逆の売買（テーマ）", {"extra": st_})]
     uk_of = lambda u: u
-    if os.environ.get("BT_ERA_SET") in ("seq", "seq2"):
+    if os.environ.get("BT_ERA_SET") in ("seq", "seq2", "seq3"):
         # 2026-12-04 ユーザーの指示「空売りは５日まで行なってそれ以降は買いにするなど一番勝率が高い日数で検証して。
         # 空売りは１日から数日だけのスイングトレードと言いませんでしたか？」
         # 今のルールの買いの合図が出た銘柄を、すぐ買わずに、まず N 日（1〜5）空売りし、その後に買う。日数は固定と、過去の勝率で選ぶ形（後知恵なし）
@@ -965,7 +965,7 @@ def era_stage(data, build, days, ind, cache):
                             cells.append(f"全体 {pw * 100:.0f}%（{pm * 100:+.1f}%）")
                     SEQTAB.append(f"| {un_} | {per} | {gname} | {len(ts)} | " + " | ".join(cells) + " |")
         globals()["SEQTAB"] = SEQTAB
-    if os.environ.get("BT_ERA_SET") == "seq2":
+    if os.environ.get("BT_ERA_SET") in ("seq2", "seq3"):
         # 2026-12-04 ユーザーの指示「全て検証して」の検証A: 「テーマ全体が崩れる下げ」の合図の日だけ、合図の売買を「数日空売り→買い」に替える
         import json as _js2
         # テーマ株（AI・半導体・データセンター関連の業種）のうち50日線より上の割合
@@ -1016,6 +1016,51 @@ def era_stage(data, build, days, ind, cache):
         CONDS = [("テーマ株の70%以上が50日線の下で、SOXが下向きの50日線の下", c1), ("テーマ株の80%以上が50日線の下", c2),
                  ("テーマ株の50日線より上の割合が10取引日で30pt以上減った（急に崩れた）", c3), ("決算㉓の条件（大手4社の決算の翌日の平均−3%以下）から20取引日", c4),
                  ("1つ目か4つ目のどちらか", c1 | c4)]
+        LBTAB = []
+        if os.environ.get("BT_ERA_SET") == "seq3":
+            # 2026-12-04 ユーザーの指示「検証して」: 強かった銘柄（60取引日前にRS80以上）のうち、今日50日線の下にある割合
+            # （今回の下げはテーマ全体ではなく、強かったAI銘柄に集まっていたため）
+            cols_ = {}
+            for sym_, s_ in data.items():
+                rs_ = s_.get("rs")
+                if not rs_:
+                    continue
+                c_ = s_["c"]
+                m_ = cm.sma_list(c_, 50)
+                cols_[sym_] = {d_: (c_[k_], m_[k_], rs_[k_]) for k_, d_ in enumerate(s_["date"])}
+            lb, lbt, nlead = {}, {}, {}
+            for k_ in range(60, len(days)):
+                d_, d60 = days[k_], days[k_ - 60]
+                n_ = b_ = nt_ = bt_ = 0
+                for sym_, mp in cols_.items():
+                    a0 = mp.get(d60)
+                    a1 = mp.get(d_)
+                    if not a0 or not a1 or a0[2] is None or a0[2] < 80 or a1[0] is None or a1[1] is None:
+                        continue
+                    below = a1[0] < a1[1]
+                    n_ += 1
+                    b_ += below
+                    if ind.get(sym_) in AI:
+                        nt_ += 1
+                        bt_ += below
+                if n_ >= 20:
+                    lb[d_] = b_ / n_
+                    nlead[d_] = n_
+                if nt_ >= 10:
+                    lbt[d_] = bt_ / nt_
+            lbk = [lb.get(d_) for d_ in days]
+            L1 = {d_ for d_, v in lb.items() if v >= 0.60}
+            L2 = {d_ for d_, v in lb.items() if v >= 0.70}
+            L3 = {d_ for d_, v in lbt.items() if v >= 0.60}
+            L4 = {days[k_] for k_ in range(10, len(days)) if lbk[k_] is not None and lbk[k_ - 10] is not None and lbk[k_] - lbk[k_ - 10] >= 0.30}
+            L5 = L1 & sox50dn
+            CONDS = [("強かった銘柄（60取引日前にRS80以上）の60%以上が50日線の下", L1), ("強かった銘柄の70%以上が50日線の下", L2),
+                     ("テーマの業種の強かった銘柄の60%以上が50日線の下", L3), ("強かった銘柄の50日線の下の割合が10取引日で30pt以上増えた", L4),
+                     ("強かった銘柄の60%以上が50日線の下で、SOXが下向きの50日線の下", L5)]
+            for d_ in days:
+                if "2026-09-15" <= d_ <= "2026-11-20" and d_ in lb:
+                    LBTAB.append((d_, lb[d_], lbt.get(d_), nlead[d_], d_ in sox50dn))
+        globals()["LBTAB"] = LBTAB
 
         def sig_day(t):
             return prev_of.get(t["in"])
@@ -1073,6 +1118,8 @@ def era_stage(data, build, days, ind, cache):
             return f
         FORMS = [FORMS[0]]
         for cn, cs in CONDS:
+            if os.environ.get("BT_ERA_SET") == "seq3":
+                FORMS += [(f"{cn}の日は、逆張り（押し目・急落の底）だけ買わない", {"skip": (lambda cs_: (lambda t, d: t["rule"] in ("B", "C") and d in cs_))(cs)})]
             FORMS += [(f"{cn}の日だけ、4日空売り→買い", {"xform": xf_cond(cs, 4)}),
                       (f"{cn}の日だけ、5日空売り→買い", {"xform": xf_cond(cs, 5)}),
                       (f"{cn}の日だけ、5日空売りだけ（買わない）", {"xform": xf_cond(cs, 5, 0)}),
@@ -1105,7 +1152,7 @@ def era_stage(data, build, days, ind, cache):
            ("金融危機 2007-10〜2009-03", "2007-10-09", "2009-03-09"), ("2009-03〜2012年", "2009-03-10", "2012-12-31"),
            ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年", "2022-01-03", "2022-12-30"), ("2023年〜", "2023-01-03", "2026-12-31"),
            ("今回 2026-10-01〜", "2026-10-01", "2026-12-31")]
-    if os.environ.get("BT_ERA_SET") in ("seq", "seq2"):
+    if os.environ.get("BT_ERA_SET") in ("seq", "seq2", "seq3"):
         EPI = [("今回 2026-10-01〜", "2026-10-01", "2026-12-31"), ("2015〜16年の下げ", "2015-07-20", "2016-02-11"), ("2018年末の下げ", "2018-10-01", "2018-12-24"),
                ("コロナの下げ", "2020-02-19", "2020-03-23"), ("2022年の下げ", "2022-01-03", "2022-10-13"), ("2024年夏の下げ", "2024-07-10", "2024-08-07"),
                ("2025年春の下げ", "2025-02-19", "2025-04-08"), ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年〜", "2022-01-03", "2026-12-31")]
@@ -1120,6 +1167,13 @@ def era_stage(data, build, days, ind, cache):
         for l_ in globals()["SEQTAB"]:
             w(l_)
         w("")
+        if globals().get("LBTAB"):
+            w("### 今回の強かった銘柄の崩れ（60取引日前にRS80以上だった銘柄のうち50日線の下の割合）\n")
+            w("| 日 | 強かった銘柄 | うちテーマの業種 | 強かった銘柄の数 | SOXが下向きの50日線の下 |")
+            w("|---|---|---|---|---|")
+            for d_, a_, b_, n_, sx_ in globals()["LBTAB"]:
+                w(f"| {d_} | {a_ * 100:.0f}% | {'-' if b_ is None else f'{b_ * 100:.0f}%'} | {n_} | {'○' if sx_ else ''} |")
+            w("")
         for cn_, ds_ in globals().get("CONDDAYS", []):
             runs_, st_ = [], None
             for d_ in ds_:
