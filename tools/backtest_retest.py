@@ -790,7 +790,7 @@ def era_stage(data, build, days, ind, cache):
                  ("買いを止め、空いた資金で逆の売買（全業種: RS下位5を買い・上位5を空売り）", {"block": lambda d: d in dn50, "extra": sa_}),
                  ("買いは今のまま、空いた資金だけ逆の売買（テーマ）", {"extra": st_})]
     uk_of = lambda u: u
-    if os.environ.get("BT_ERA_SET") == "seq":
+    if os.environ.get("BT_ERA_SET") in ("seq", "seq2"):
         # 2026-12-04 ユーザーの指示「空売りは５日まで行なってそれ以降は買いにするなど一番勝率が高い日数で検証して。
         # 空売りは１日から数日だけのスイングトレードと言いませんでしたか？」
         # 今のルールの買いの合図が出た銘柄を、すぐ買わずに、まず N 日（1〜5）空売りし、その後に買う。日数は固定と、過去の勝率で選ぶ形（後知恵なし）
@@ -965,11 +965,147 @@ def era_stage(data, build, days, ind, cache):
                             cells.append(f"全体 {pw * 100:.0f}%（{pm * 100:+.1f}%）")
                     SEQTAB.append(f"| {un_} | {per} | {gname} | {len(ts)} | " + " | ".join(cells) + " |")
         globals()["SEQTAB"] = SEQTAB
+    if os.environ.get("BT_ERA_SET") == "seq2":
+        # 2026-12-04 ユーザーの指示「全て検証して」の検証A: 「テーマ全体が崩れる下げ」の合図の日だけ、合図の売買を「数日空売り→買い」に替える
+        import json as _js2
+        # テーマ株（AI・半導体・データセンター関連の業種）のうち50日線より上の割合
+        up_, tot_ = {}, {}
+        for sym_, s_ in data.items():
+            if ind.get(sym_) not in AI:
+                continue
+            c_ = s_["c"]
+            m_ = cm.sma_list(c_, 50)
+            for k_, d_ in enumerate(s_["date"]):
+                if m_[k_] is None or c_[k_] is None:
+                    continue
+                tot_[d_] = tot_.get(d_, 0) + 1
+                up_[d_] = up_.get(d_, 0) + (c_[k_] > m_[k_])
+        br = {d_: up_[d_] / tot_[d_] for d_ in tot_ if tot_[d_] >= 20}
+        di_ = {d_: k_ for k_, d_ in enumerate(days)}
+        brk = [br.get(d_) for d_ in days]
+        c1 = {d_ for d_ in days if br.get(d_) is not None and br[d_] <= 0.30 and d_ in sox50dn}
+        c2 = {d_ for d_ in days if br.get(d_) is not None and br[d_] <= 0.20}
+        c3 = {days[k_] for k_ in range(10, len(days)) if brk[k_] is not None and brk[k_ - 10] is not None and brk[k_ - 10] - brk[k_] >= 0.30}
+        # 決算㉓の条件（大手4社の決算の翌日の値動きの平均が−3%以下）が成り立った日から20取引日
+        ej = _js2.load(open(os.path.join(cache, "earnings.json")))
+        rx = []
+        for s_ in ("MSFT", "GOOGL", "AMZN", "META"):
+            g_ = _lp(cache, s_)
+            gp_ = {d_: k_ for k_, d_ in enumerate(g_["date"])}
+            for d0, _ in ej.get(s_, []):
+                if d0 not in gp_ or gp_[d0] + 1 >= len(g_["date"]):
+                    continue
+                k_ = gp_[d0]
+                d1 = g_["date"][k_ + 1]
+                if d1 in di_:
+                    rx.append((d1, s_, g_["c"][k_ + 1] / g_["c"][k_] - 1))
+        rx.sort()
+        seas, cur_ = [], []
+        for r_ in rx:
+            if cur_ and di_[r_[0]] - di_[cur_[-1][0]] > 20:
+                seas.append(cur_)
+                cur_ = []
+            cur_.append(r_)
+        if cur_:
+            seas.append(cur_)
+        c4 = set()
+        for sz in seas:
+            if len({r_[1] for r_ in sz}) == 4 and sum(r_[2] for r_ in sz) / len(sz) <= -0.03:
+                k_ = di_[sz[-1][0]]
+                c4 |= set(days[k_:k_ + 20])
+        CONDS = [("テーマ株の70%以上が50日線の下で、SOXが下向きの50日線の下", c1), ("テーマ株の80%以上が50日線の下", c2),
+                 ("テーマ株の50日線より上の割合が10取引日で30pt以上減った（急に崩れた）", c3), ("決算㉓の条件（大手4社の決算の翌日の平均−3%以下）から20取引日", c4),
+                 ("1つ目か4つ目のどちらか", c1 | c4)]
+
+        def sig_day(t):
+            return prev_of.get(t["in"])
+
+        def xf_cond(cond, N, M=None):
+            def f(t, uk):
+                if sig_day(t) not in cond:
+                    return t
+                r = seq_of(t, N, M)
+                return r[0] if r else t
+            return f
+
+        def chooser_c(uk, cond):
+            """条件の日の合図だけで、過去の勝率（合図から売りまで）が一番高い日数（0〜5）を選ぶ。条件のない日は0（すぐ買う）"""
+            ch = {}
+            done = []
+            for t in allt:
+                if (uk == "ai" and not t["ai"]) or sig_day(t) not in cond:
+                    continue
+                for N in NS:
+                    sr, pr, de = outcome(t, N)
+                    if pr is not None:
+                        done.append((de, N, pr))
+            done.sort(key=lambda x: x[0])
+            cnt, p = {}, 0
+            for t in allt:
+                if (uk == "ai" and not t["ai"]) or sig_day(t) not in cond:
+                    continue
+                while p < len(done) and done[p][0] < t["in"]:
+                    a = cnt.setdefault(done[p][1], [0, 0, 0.0])
+                    a[0] += 1
+                    a[1] += done[p][2] > 0
+                    a[2] += done[p][2]
+                    p += 1
+                best, bv = 0, None
+                for N in NS:
+                    a = cnt.get(N)
+                    if not a or a[0] < 20:
+                        continue
+                    v = (a[1] / a[0], a[2] / a[0])
+                    if bv is None or v > bv:
+                        best, bv = N, v
+                ch[id(t)] = best
+            return ch
+
+        def xf_choose_c(cond):
+            chs = {uk: chooser_c(uk, cond) for uk in ("all", "ai")}
+
+            def f(t, uk):
+                N = chs[uk].get(id(t), 0)
+                if N == 0:
+                    return t
+                r = seq_of(t, N)
+                return r[0] if r else t
+            return f
+        FORMS = [FORMS[0]]
+        for cn, cs in CONDS:
+            FORMS += [(f"{cn}の日だけ、4日空売り→買い", {"xform": xf_cond(cs, 4)}),
+                      (f"{cn}の日だけ、5日空売り→買い", {"xform": xf_cond(cs, 5)}),
+                      (f"{cn}の日だけ、5日空売りだけ（買わない）", {"xform": xf_cond(cs, 5, 0)}),
+                      (f"{cn}の日だけ、日数を過去の勝率で選ぶ（0〜5日）", {"xform": xf_choose_c(cs)}),
+                      (f"（比べる元）{cn}の日は買わない", {"skip": (lambda cs_: (lambda t, d: d in cs_))(cs)})]
+        SEQTAB = []
+        for uk, un_ in (("all", "全業種"), ("ai", "テーマの業種")):
+            for cn, cs in CONDS:
+                for per, a_, b_ in (("2015年〜の全部", "2015-01-02", "2099-12-31"), ("2015年〜（今回を除く）", "2015-01-02", "2026-09-30"), ("今回 2026-10-01〜", "2026-10-01", "2099-12-31")):
+                    ts = [t for t in allt if a_ <= t["in"] <= b_ and (uk == "all" or t["ai"]) and sig_day(t) in cs]
+                    cells = []
+                    for N in NS:
+                        o_ = [x for x in (outcome(t, N) for t in ts) if x[1] is not None]
+                        if not o_:
+                            cells.append("-")
+                            continue
+                        pw = sum(1 for x in o_ if x[1] > 0) / len(o_)
+                        pm = sum(x[1] for x in o_) / len(o_)
+                        if N:
+                            sw_ = sum(1 for x in o_ if x[0] is not None and x[0] > 0) / len(o_)
+                            cells.append(f"空売り {sw_ * 100:.0f}%・全体 {pw * 100:.0f}%（{pm * 100:+.1f}%）")
+                        else:
+                            cells.append(f"全体 {pw * 100:.0f}%（{pm * 100:+.1f}%）")
+                    nd = len({sig_day(t) for t in ts})
+                    SEQTAB.append(f"| {un_} | {cn} | {per} | {len(ts)}（{nd}日） | " + " | ".join(cells) + " |")
+        globals()["SEQTAB"] = SEQTAB
+        CONDDAYS = [(cn, sorted(d_ for d_ in cs if d_ >= "2015-01-02")) for cn, cs in CONDS]
+        globals()["CONDDAYS"] = CONDDAYS
     EPI = [("ITバブルの崩壊 2000-03〜2002-10", "2000-03-10", "2002-10-09"), ("2003〜2006年", "2003-01-02", "2006-12-29"),
            ("金融危機 2007-10〜2009-03", "2007-10-09", "2009-03-09"), ("2009-03〜2012年", "2009-03-10", "2012-12-31"),
            ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年", "2022-01-03", "2022-12-30"), ("2023年〜", "2023-01-03", "2026-12-31"),
            ("今回 2026-10-01〜", "2026-10-01", "2026-12-31")]
-    if os.environ.get("BT_ERA_SET") == "seq":
+    if os.environ.get("BT_ERA_SET") in ("seq", "seq2"):
         EPI = [("今回 2026-10-01〜", "2026-10-01", "2026-12-31"), ("2015〜16年の下げ", "2015-07-20", "2016-02-11"), ("2018年末の下げ", "2018-10-01", "2018-12-24"),
                ("コロナの下げ", "2020-02-19", "2020-03-23"), ("2022年の下げ", "2022-01-03", "2022-10-13"), ("2024年夏の下げ", "2024-07-10", "2024-08-07"),
                ("2025年春の下げ", "2025-02-19", "2025-04-08"), ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年〜", "2022-01-03", "2026-12-31")]
@@ -983,6 +1119,16 @@ def era_stage(data, build, days, ind, cache):
         w("|---|---|---|---|---|---|---|---|---|---|")
         for l_ in globals()["SEQTAB"]:
             w(l_)
+        w("")
+        for cn_, ds_ in globals().get("CONDDAYS", []):
+            runs_, st_ = [], None
+            for d_ in ds_:
+                if st_ is None or (dt.date.fromisoformat(d_) - dt.date.fromisoformat(runs_[-1][1])).days > 7:
+                    runs_.append([d_, d_])
+                    st_ = 1
+                else:
+                    runs_[-1][1] = d_
+            w(f"- {cn_}: {len(ds_)}日・{len(runs_)}回（" + "、".join(f"{a_}〜{b_[5:]}" for a_, b_ in runs_[:40]) + ("…" if len(runs_) > 40 else "") + "）")
         w("")
     w(f"- 期間 {dd_all[0]}〜{dd_all[-1]}。売買の候補 {len(trs)}件（全業種）、うちテーマの業種 {sum(1 for t in trs if t['ai'])}件。合図の出ていた日の割合: "
       + "、".join(f"{k} {sum(1 for d in dd_all if d in v) / len(dd_all) * 100:.0f}%" for k, v in FL.items()))
