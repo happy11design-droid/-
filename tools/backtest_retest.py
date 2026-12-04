@@ -623,11 +623,13 @@ def era_stage(data, build, days, ind, cache):
             i_ = x_
         return out_
 
-    def port(lo_, hi_, univ="all", block=None, sellall=None, cbk=None, switch=None, curve=None, stats=None, skip=None, extra=None, mirror=None, xform=None):
-        """univ: all＝全業種（後知恵なしの監視銘柄）、ai＝テーマの業種だけ。block(合図の日)→新しい買いを止める、sellall(前の日)→寄り付きで全部売る、
+    def port(lo_, hi_, univ="all", block=None, sellall=None, cbk=None, switch=None, curve=None, stats=None, skip=None, extra=None, mirror=None, xform=None, capf=None, sizef=None, sellsel=None, hedge=None, sizet=None):
+        """capf(合図の日)→その日の保有の上限、sizef(合図の日)→新しく買う量の倍率、sellsel(前の日)→寄り付きでテーマの業種の保有を売る（2026-12-04）
+        univ: all＝全業種（後知恵なしの監視銘柄）、ai＝テーマの業種だけ。block(合図の日)→新しい買いを止める、sellall(前の日)→寄り付きで全部売る、
         cbk=(件数, 損の件数, 止める取引日)、switch(合図の日)→テーマの業種だけの形で、その日は全業種から買う（上がっている銘柄への乗り換え）"""
         dd = [d for d in days if lo_ <= d <= hi_]
         cash, held, peak, mdd, eq = 1.0, [], 1.0, 0.0, 1.0
+        hg_state = {}
         res, until, nb, nsell = [], -1, 0, 0
         for k, d in enumerate(dd):
             pd_ = prev_of[d]
@@ -641,6 +643,19 @@ def era_stage(data, build, days, ind, cache):
                     cash += h["size"] * vo * (1 - COST)
                 nsell += len(held)
                 held = []
+            if sellsel and k and pd_ and sellsel(pd_) and held:
+                keep_ = []
+                for h in held:
+                    if not h["t"].get("ai"):
+                        keep_.append(h)
+                        continue
+                    s = data[h["t"]["sym"]]
+                    j = ix(h["t"]["sym"], d)
+                    vo = h["v"] * (s["o"][j] / s["c"][j - 1]) if j else h["v"]
+                    cash += h["size"] * vo * (1 - COST)
+                    res.append(vo - 1)
+                    nsell += 1
+                held = keep_
             still = []
             for h in held:
                 v = h["t"]["path"].get(d)
@@ -671,11 +686,13 @@ def era_stage(data, build, days, ind, cache):
                         continue
                     if skip and skip(t, pd_):   # 2026-12-03: 合図の日の形で、その売買だけ買わない
                         continue
-                    if len(held) >= SLOTS:
+                    if sizet and pd_ and sizet(t, pd_) == 0:
+                        continue
+                    if len(held) >= SLOTS or (capf and pd_ and capf(pd_) is not None and len(held) >= capf(pd_)):
                         break
                     if not t.get("bypass") and sum(1 for h in held if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= 2:
                         continue
-                    size = min(eq / SLOTS, cash)
+                    size = min(eq / SLOTS * (sizef(pd_) if sizef and pd_ else 1.0) * (sizet(t, pd_) if sizet and pd_ else 1.0), cash)
                     if size <= 0:
                         break
                     cash -= size
@@ -686,7 +703,18 @@ def era_stage(data, build, days, ind, cache):
                         res.append(v0 - 1)
                         continue
                     held.append({"t": t, "size": size, "v": v0})
+            if hedge and k:   # 2026-12-04: 前の日の引けで条件があれば、持っている株の ratio 倍の SOX を空売り（SOXX の代わり）して次の引けまで持つ
+                hs_, hr_ = hedge
+                on_ = pd_ in hs_
+                ex_prev = hg_state.get("exp", 0.0)
+                if on_ and ex_prev > 0 and SOXC.get(d) and SOXC.get(pd_):
+                    cash -= hr_ * ex_prev * (SOXC[d] / SOXC[pd_] - 1) + hr_ * ex_prev * (0.01 / 252)
+                if on_ != hg_state.get("on", False):
+                    cash -= hr_ * (ex_prev if ex_prev else 0.0) * COST
+                hg_state["on"] = on_
             eq = cash + sum(h["size"] * h["v"] for h in held)
+            if hedge:
+                hg_state["exp"] = sum(h["size"] * h["v"] for h in held)
             peak = max(peak, eq)
             mdd = max(mdd, 1 - eq / peak)
             if curve is not None:
@@ -790,7 +818,13 @@ def era_stage(data, build, days, ind, cache):
                  ("買いを止め、空いた資金で逆の売買（全業種: RS下位5を買い・上位5を空売り）", {"block": lambda d: d in dn50, "extra": sa_}),
                  ("買いは今のまま、空いた資金だけ逆の売買（テーマ）", {"extra": st_})]
     uk_of = lambda u: u
-    if os.environ.get("BT_ERA_SET") in ("seq", "seq2", "seq3"):
+    try:
+        from backtest_lib import load_prices as _lp0
+        _sx0 = _lp0(cache, "^SOX")
+        SOXC = dict(zip(_sx0["date"], _sx0["c"]))
+    except Exception:
+        SOXC = {}
+    if os.environ.get("BT_ERA_SET") in ("seq", "seq2", "seq3", "seq4", "seq5", "seq6"):
         # 2026-12-04 ユーザーの指示「空売りは５日まで行なってそれ以降は買いにするなど一番勝率が高い日数で検証して。
         # 空売りは１日から数日だけのスイングトレードと言いませんでしたか？」
         # 今のルールの買いの合図が出た銘柄を、すぐ買わずに、まず N 日（1〜5）空売りし、その後に買う。日数は固定と、過去の勝率で選ぶ形（後知恵なし）
@@ -965,7 +999,7 @@ def era_stage(data, build, days, ind, cache):
                             cells.append(f"全体 {pw * 100:.0f}%（{pm * 100:+.1f}%）")
                     SEQTAB.append(f"| {un_} | {per} | {gname} | {len(ts)} | " + " | ".join(cells) + " |")
         globals()["SEQTAB"] = SEQTAB
-    if os.environ.get("BT_ERA_SET") in ("seq2", "seq3"):
+    if os.environ.get("BT_ERA_SET") in ("seq2", "seq3", "seq4", "seq5", "seq6"):
         # 2026-12-04 ユーザーの指示「全て検証して」の検証A: 「テーマ全体が崩れる下げ」の合図の日だけ、合図の売買を「数日空売り→買い」に替える
         import json as _js2
         # テーマ株（AI・半導体・データセンター関連の業種）のうち50日線より上の割合
@@ -1017,7 +1051,7 @@ def era_stage(data, build, days, ind, cache):
                  ("テーマ株の50日線より上の割合が10取引日で30pt以上減った（急に崩れた）", c3), ("決算㉓の条件（大手4社の決算の翌日の平均−3%以下）から20取引日", c4),
                  ("1つ目か4つ目のどちらか", c1 | c4)]
         LBTAB = []
-        if os.environ.get("BT_ERA_SET") == "seq3":
+        if os.environ.get("BT_ERA_SET") in ("seq3", "seq4", "seq5", "seq6"):
             # 2026-12-04 ユーザーの指示「検証して」: 強かった銘柄（60取引日前にRS80以上）のうち、今日50日線の下にある割合
             # （今回の下げはテーマ全体ではなく、強かったAI銘柄に集まっていたため）
             cols_ = {}
@@ -1146,13 +1180,101 @@ def era_stage(data, build, days, ind, cache):
                     nd = len({sig_day(t) for t in ts})
                     SEQTAB.append(f"| {un_} | {cn} | {per} | {len(ts)}（{nd}日） | " + " | ".join(cells) + " |")
         globals()["SEQTAB"] = SEQTAB
+        if os.environ.get("BT_ERA_SET") == "seq4":
+            # 2026-12-04 ユーザーの指示「どんどん検証して」: 合図の日に止めるのではなく、量を減らす・テーマの外に移す・テーマ株を売る
+            CONDS = [("テーマの業種の強かった銘柄の60%以上が50日線の下", L3), ("強かった銘柄の60%以上が50日線の下", L1),
+                     ("決算㉓の条件から20取引日", c4), ("テーマの業種の強かった銘柄の60%以上が50日線の下か決算㉓から20取引日", L3 | c4),
+                     ("強かった銘柄の60%以上が50日線の下で、SOXが下向きの50日線の下", L5)]
+            FORMS = [FORMS[0]]
+            for cn, cs in CONDS:
+                inn = (lambda cs_: (lambda d: d in cs_))(cs)
+                FORMS += [(f"{cn}の日は、保有を2銘柄までにする", {"capf": (lambda cs_: (lambda d: 2 if d in cs_ else None))(cs)}),
+                          (f"{cn}の日は、新しく買う量を半分にする", {"sizef": (lambda cs_: (lambda d: 0.5 if d in cs_ else 1.0))(cs)}),
+                          (f"{cn}の日は、テーマの業種の銘柄を買わず、テーマの外から買う", {"skip": (lambda cs_: (lambda t, d: t["ai"] and d in cs_))(cs), "switch": inn}),
+                          (f"{cn}の日は、テーマの業種の保有を翌朝売り、テーマの外から買う", {"skip": (lambda cs_: (lambda t, d: t["ai"] and d in cs_))(cs), "switch": inn, "sellsel": inn}),
+                          (f"{cn}の日は、テーマの業種だけの形でも全業種から買う（テーマ株も買う）", {"switch": inn})]
+            SEQTAB = []
+            globals()["SEQTAB"] = []
+        if os.environ.get("BT_ERA_SET") == "seq5":
+            # 2026-12-04 ユーザーの指示「どんどん検証して」（その2）: 利益を増やす方向の形
+            # (1) 下げの間は SOX の空売りで持ち株の値下がりを打ち消す（つなぎ売り）、(2) 下げの間は早めに利益を確定する、
+            # (3) 合図の質（過去の同じ状況の勝率）で買う量を変える
+            def tp_of(t, tp, nmax):
+                sym = t["sym"]
+                s_ = data[sym]
+                o_, c_, D_ = s_["o"], s_["c"], s_["date"]
+                i0, i1 = ix(sym, t["in"]), ix(sym, t["out"])
+                if i0 is None or i1 is None or i1 <= i0 + 1:
+                    return t
+                path = {}
+                for j in range(i0, i1):
+                    v = t["path"].get(D_[j])
+                    if v is None:
+                        return t
+                    path[D_[j]] = v
+                    if (tp is not None and v >= 1 + tp) or j - i0 + 1 >= nmax:
+                        if j + 1 < i1 and o_[j + 1] and c_[j]:
+                            path[D_[j + 1]] = v * o_[j + 1] / c_[j] * (1 - COST)
+                            return {**t, "path": path, "out": D_[j + 1]}
+                        return t
+                return t
+
+            def xf_tp(cs, tp, nmax):
+                return lambda t, uk: tp_of(t, tp, nmax) if prev_of.get(t["in"]) in cs else t
+            # 合図の質: 決まり（B・C・M・V）×銘柄が下げ続けているか×SOXが下げているか の過去の勝率（その日より前に終わった合図）
+            qual = {}
+            for uk in ("all", "ai"):
+                done_ = sorted(((t["out"], (t["rule"],) + sit_of[id(t)], t["path"][t["out"]] - 1) for t in allt
+                                if (uk == "all" or t["ai"]) and t["path"].get(t["out"])), key=lambda x: x[0])
+                cnt_, p_ = {}, 0
+                for t in allt:
+                    if uk == "ai" and not t["ai"]:
+                        continue
+                    while p_ < len(done_) and done_[p_][0] < t["in"]:
+                        a_ = cnt_.setdefault(done_[p_][1], [0, 0])
+                        a_[0] += 1
+                        a_[1] += done_[p_][2] > 0
+                        p_ += 1
+                    a_ = cnt_.get((t["rule"],) + sit_of[id(t)])
+                    qual[(uk, id(t))] = a_[1] / a_[0] if a_ and a_[0] >= 30 else None
+            UQ = {"u": "all"}
+
+            def szq(hi_, lo_, mh, ml):
+                def f(t, d):
+                    q = qual.get((UQ["u"], id(t)))
+                    if q is None:
+                        return 1.0
+                    return mh if q >= hi_ else (ml if q <= lo_ else 1.0)
+                return f
+            FORMS = [FORMS[0]]
+            for cn, cs in (("SOXが下向きの50日線の下", sox50dn), ("強かった銘柄の60%以上が50日線の下で、SOXが下向きの50日線の下", L5),
+                           ("テーマの業種の強かった銘柄の60%以上が50日線の下", L3)):
+                FORMS += [(f"{cn}の日は、持ち株の半分の額のSOXを空売り（つなぎ売り）", {"hedge": (cs, 0.5)}),
+                          (f"{cn}の日は、持ち株と同じ額のSOXを空売り（つなぎ売り）", {"hedge": (cs, 1.0)}),
+                          (f"{cn}の日の合図は、+5%で利益確定（最長10日）", {"xform": xf_tp(cs, 0.05, 10)}),
+                          (f"{cn}の日の合図は、+3%で利益確定（最長5日）", {"xform": xf_tp(cs, 0.03, 5)}),
+                          (f"{cn}の日の合図は、5日で売る", {"xform": xf_tp(cs, None, 5)})]
+            FORMS += [("合図の質: 過去の同じ状況の勝率65%以上は1.5倍、50%以下は半分買う", {"sizet": szq(0.65, 0.50, 1.5, 0.5)}),
+                      ("合図の質: 過去の同じ状況の勝率65%以上は1.5倍", {"sizet": szq(0.65, -1, 1.5, 1.0)}),
+                      ("合図の質: 過去の同じ状況の勝率50%以下は買わない", {"sizet": szq(2, 0.50, 1.0, 0.0)}),
+                      ("合図の質: 過去の同じ状況の勝率55%以下は半分買う", {"sizet": szq(2, 0.55, 1.0, 0.5)})]
+            globals()["SEQTAB"] = []
+            globals()["UQ"] = UQ
+        if os.environ.get("BT_ERA_SET") == "seq6":
+            # 2026-12-04 ユーザーの指示「どんどん検証して」（その3）: 過去には崩れの日の合図の勝率が高かった（67〜72%）ので、その日は多く買う
+            FORMS = [FORMS[0]]
+            for cn, cs in (("強かった銘柄の60%以上が50日線の下", L1), ("テーマの業種の強かった銘柄の60%以上が50日線の下", L3),
+                           ("強かった銘柄の60%以上が50日線の下で、SOXが下向きの50日線の下", L5), ("SOXが下向きの50日線の下", sox50dn)):
+                for m_ in (1.5, 2.0):
+                    FORMS.append((f"{cn}の日の合図は{m_}倍買う", {"sizef": (lambda cs_, m2: (lambda d: m2 if d in cs_ else 1.0))(cs, m_)}))
+            globals()["SEQTAB"] = []
         CONDDAYS = [(cn, sorted(d_ for d_ in cs if d_ >= "2015-01-02")) for cn, cs in CONDS]
         globals()["CONDDAYS"] = CONDDAYS
     EPI = [("ITバブルの崩壊 2000-03〜2002-10", "2000-03-10", "2002-10-09"), ("2003〜2006年", "2003-01-02", "2006-12-29"),
            ("金融危機 2007-10〜2009-03", "2007-10-09", "2009-03-09"), ("2009-03〜2012年", "2009-03-10", "2012-12-31"),
            ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年", "2022-01-03", "2022-12-30"), ("2023年〜", "2023-01-03", "2026-12-31"),
            ("今回 2026-10-01〜", "2026-10-01", "2026-12-31")]
-    if os.environ.get("BT_ERA_SET") in ("seq", "seq2", "seq3"):
+    if os.environ.get("BT_ERA_SET") in ("seq", "seq2", "seq3", "seq4", "seq5", "seq6"):
         EPI = [("今回 2026-10-01〜", "2026-10-01", "2026-12-31"), ("2015〜16年の下げ", "2015-07-20", "2016-02-11"), ("2018年末の下げ", "2018-10-01", "2018-12-24"),
                ("コロナの下げ", "2020-02-19", "2020-03-23"), ("2022年の下げ", "2022-01-03", "2022-10-13"), ("2024年夏の下げ", "2024-07-10", "2024-08-07"),
                ("2025年春の下げ", "2025-02-19", "2025-04-08"), ("2015〜2021年", "2015-01-02", "2021-12-31"), ("2022年〜", "2022-01-03", "2026-12-31")]
@@ -1187,6 +1309,8 @@ def era_stage(data, build, days, ind, cache):
     w(f"- 期間 {dd_all[0]}〜{dd_all[-1]}。売買の候補 {len(trs)}件（全業種）、うちテーマの業種 {sum(1 for t in trs if t['ai'])}件。合図の出ていた日の割合: "
       + "、".join(f"{k} {sum(1 for d in dd_all if d in v) / len(dd_all) * 100:.0f}%" for k, v in FL.items()))
     for un, uk in UNIVS:
+        if globals().get("UQ"):
+            globals()["UQ"]["u"] = uk
         forms = list(FORMS) + ([("テーマの業種だけ、①の日は全業種から買う（上がっている銘柄への乗り換え）", {"switch": lambda d: d in f1})] if uk == "ai" else [])
         w(f"\n### {un}\n")
         w("| 形 | 年率 | 最大下落率 | " + " | ".join(e[0] for e in EPI) + " | 売買の数 | 勝率 |")
@@ -4082,6 +4206,48 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         LDRSELL[k_] = {days[i + 1] for i in st_ if i + 1 < len(days)}
     for k_ in ("ldr50", "epldr50", "epldd10"):
         print(f"主導株 {k_}: 2015年〜 {sum(1 for d in SKIPSET[k_] if d >= '2015-01-01')}日", file=sys.stderr)
+    # 2026-12-04 ユーザーの指示「どんどん検証して」: 強かった銘柄（60取引日前にRS80以上）のうち50日線の下の割合（後知恵なし。RSはその日の順位）
+    _cols = {}
+    for s_, S_ in data.items():
+        if not S_.get("rs"):
+            continue
+        c_ = S_["c"]
+        csum, m50_ = 0.0, []
+        for k_ in range(len(c_)):
+            csum += c_[k_] or 0.0
+            if k_ >= 50:
+                csum -= c_[k_ - 50] or 0.0
+            m50_.append(csum / 50 if k_ >= 49 else None)
+        _cols[s_] = {d_: (c_[k_], m50_[k_], S_["rs"][k_]) for k_, d_ in enumerate(S_["date"]) if d_ >= "2014-01-01"}
+    _L80, _L80T = {}, {}
+    for k_ in range(60, len(days)):
+        d_, d60 = days[k_], days[k_ - 60]
+        n1 = b1 = n2 = b2 = 0
+        for s_, mp in _cols.items():
+            a0, a1 = mp.get(d60), mp.get(d_)
+            if not a0 or not a1 or a0[2] is None or a0[2] < 80 or a1[0] is None or a1[1] is None:
+                continue
+            bl_ = a1[0] < a1[1]
+            n1 += 1
+            b1 += bl_
+            if ind.get(s_) in AI:
+                n2 += 1
+                b2 += bl_
+        if n1 >= 20:
+            _L80[d_] = b1 / n1
+        if n2 >= 10:
+            _L80T[d_] = b2 / n2
+    _sxp = bl.load_prices(cache, "^SOX")
+    _sxc = _sxp["c"]
+    _sxm = [sum(_sxc[i - 49:i + 1]) / 50 if i >= 49 else None for i in range(len(_sxc))]
+    _sx50dn = {_sxp["date"][i] for i in range(60, len(_sxc)) if _sxm[i] and _sxm[i - 10] and _sxc[i] < _sxm[i] < _sxm[i - 10]}
+    SKIPSET["l80sox"] = {d for d, v in _L80.items() if v >= 0.6 and d in _sx50dn}
+    SKIPSET["l80th"] = {d for d, v in _L80T.items() if v >= 0.6}
+    SKIPSET["l80thsox"] = {d for d in SKIPSET["l80th"] if d in _sx50dn}
+    for k_ in ("l80sox", "l80th", "l80thsox"):
+        st_ = [i for i in range(1, len(days)) if days[i] in SKIPSET[k_] and days[i - 1] not in SKIPSET[k_]]
+        LDRSELL[k_] = {days[i + 1] for i in st_ if i + 1 < len(days)}
+        print(f"強かった銘柄の崩れ {k_}: 2015年〜 {sum(1 for d in SKIPSET[k_] if d >= '2015-01-01')}日", file=sys.stderr)
     # 2026-11-08 ユーザーの指示「テストして」（7月は大手の決算が下げを止め、今回は大手の決算が下げの原因になった）:
     # 大手4社（MSFT・GOOGL・AMZN・META）の決算の翌取引日の値動き（決算の日の終値→翌日の終値。4社とも引け後に発表）。
     # 決算の季節＝前の決算から20取引日以上あいたら新しい季節。e2n＝その季節で2社目が−5%以下になった日、
@@ -5036,6 +5202,13 @@ def opt_stage(base, data, sim, days, ind, cache, part):
           "決算㉑大手4社の決算の翌日の値動きの平均が−3%以下なら20取引日テーマを買わない": {"skip": ("eavg20", "theme")},
           "決算㉒㉑の20取引日は保有2銘柄まで": {"half_in": "eavg20"},
           "決算㉓㉑になった翌日にテーマ株を売り、20取引日買わない": {"skip": ("eavg20", "theme"), "ldrsell": "eavg20"},
+          # 2026-12-04: 強かった銘柄（60取引日前にRS80以上）の崩れ
+          "崩れ①強かった銘柄の60%以上が50日線の下でSOXが下向きの50日線の下の日はテーマを買わない": {"skip": ("l80sox", "theme")},
+          "崩れ②①になった翌日にテーマ株を売り、①の日は買わない": {"skip": ("l80sox", "theme"), "ldrsell": "l80sox"},
+          "崩れ③①の日は保有2銘柄まで": {"half_in": "l80sox"},
+          "崩れ④テーマの業種の強かった銘柄の60%以上が50日線の下の日はテーマを買わない": {"skip": ("l80th", "theme")},
+          "崩れ⑤④になった翌日にテーマ株を売り、④の日は買わない": {"skip": ("l80th", "theme"), "ldrsell": "l80th"},
+          "崩れ⑥④でSOXが下向きの50日線の下の日になった翌日にテーマ株を売り、その日は買わない": {"skip": ("l80thsox", "theme"), "ldrsell": "l80thsox"},
           "決算㉔㉑を60取引日続ける": {"skip": ("eavg60", "theme")},
           "深い下げ①60日の高値から−50%以上の候補を先に（その中とほかはRSの高い順）": {"prio": "dd50_60"},
           "深い下げ②60日の高値から−30%以上の候補を先に": {"prio": "dd30_60"},
