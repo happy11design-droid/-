@@ -3693,6 +3693,32 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 if d in o_ and dp in c_ and c_[dp] and o_[d]:
                     gap_[d], intra_[d] = o_[d] / c_[dp], c_[d] / o_[d]
             IDLE[sym_] = (gap_, intra_)
+    # 2026-12-04 ユーザーの指示「どんどん検証して」: 待っている現金を、上げ相場のときだけ指数ETFに置く（前の日の引けで判定。置く・やめるの日に手数料0.1%）
+    def _idle_trend(sym_, ref_, n_):
+        g_, r_ = _lp2(cache, sym_), _lp2(cache, ref_)
+        if not g_ or not r_ or sym_ not in IDLE:
+            return None
+        rc_ = r_["c"]
+        ma_ = {}
+        for i in range(n_ - 1, len(rc_)):
+            w_ = rc_[i - n_ + 1:i + 1]
+            if None not in w_:
+                ma_[r_["date"][i]] = (rc_[i], sum(w_) / n_)
+        gap0, intra0 = IDLE[sym_]
+        gap_, intra_, prev_on = {}, {}, False
+        for k in range(1, nD):
+            d, dp = days[k], days[k - 1]
+            x_ = ma_.get(dp)
+            on_ = bool(x_ and x_[0] > x_[1])
+            f_ = (1 - COST) if on_ != prev_on else 1.0
+            prev_on = on_
+            gap_[d] = (gap0.get(d, 1.0) if on_ else 1.0) * f_
+            intra_[d] = intra0.get(d, 1.0) if on_ else 1.0
+        return gap_, intra_
+    for key_, sym_, ref_, n_ in (("QQQ200", "QQQ", "QQQ", 200), ("QQQ50", "QQQ", "QQQ", 50), ("QQQS50", "QQQ", "^SOX", 50), ("SPY200", "SPY", "SPY", 200)):
+        v_ = _idle_trend(sym_, ref_, n_)
+        if v_:
+            IDLE[key_] = v_
     def index_trades(sig, exit_="ma50", maxhold=120, top=True, stop=0.15):
         """底の合図（またはコナーズの指数の押し目）の翌日の寄り付きで SOXX を1枠買う。exit_="ma50": SOXの終値が50日線を下回ったら（10取引日たってから）、
         "ma5": 終値が5日線を上回ったら、翌日の寄り付きで売る。最長 maxhold 取引日、損切り stop（終値で判定し翌日の寄り付き）。top=True なら一番先に買う"""
@@ -5356,6 +5382,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
           "損が3回続いたら勝つまで金額を半分": {"lossize": (3, 0.5)},
           "5〜10月は2倍ETFを使わない（季節）": {"etf": "reg_season"},
           "待っている現金をQQQに置く": {"idle": "QQQ"}, "待っている現金をSPYに置く": {"idle": "SPY"},
+          "待っている現金をQQQに置く（QQQが200日線の上のときだけ）": {"idle": "QQQ200"},
+          "待っている現金をQQQに置く（QQQが50日線の上のときだけ）": {"idle": "QQQ50"},
+          "待っている現金をQQQに置く（SOXが50日線の上のときだけ）": {"idle": "QQQS50"},
+          "待っている現金をSPYに置く（SPYが200日線の上のときだけ）": {"idle": "SPY200"},
           "上がったら買い増す（順張り、20日以内に+5%で半分）": {"pyr": (0.05, 20, 0.5, ("M", "V"))},
           "段階的に増やす①下げの局面は半分→底の合図1つで3/4→2つ以上で全額、上昇の局面は2倍ETF": {"ladder": ("cnt", 0.5, True, False)},
           "段階的に増やす②下げの局面は1/4→合図1つごとに1/4ずつ増やす、上昇の局面は2倍ETF": {"ladder": ("cnt4", 0.25, True, False)},
