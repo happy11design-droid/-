@@ -16,7 +16,10 @@
 別の乱数50通り×2組で確かめる。3組とも両方の期間で上回った形だけを「確か」とする。片道0.1%。
 """
 import argparse
+import bisect
+import csv
 import datetime as dt
+import json
 import itertools
 import os
 import random
@@ -4317,6 +4320,56 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                           ("eavg30", EAVG, 30), ("eavg50", EAVG, 50)):
         SKIPSET[nm_] = {days[j_] for d in src_ for j_ in range(di[d], min(len(days), di[d] + n_))}
         LDRSELL[nm_] = {days[di[d] + 1] for d in src_ if di[d] + 1 < len(days)}
+    # 2026-12-05 ユーザーの指示「検証して」: 最大下落率を決めている2つの下げ（2020年春・2025年春）の始まりに出る合図を探す。
+    # どれもその日の引け（FREDは前の日）までに分かる値。「…から10取引日」は合図の日から10取引日の間
+    try:
+        def _hold(on_days, n_):
+            out_ = set()
+            for d in on_days:
+                if d in di:
+                    out_ |= {days[j_] for j_ in range(di[d], min(len(days), di[d] + n_))}
+            return out_
+        _vx = bl.load_prices(cache, "^VIX")
+        _vxm = dict(zip(_vx["date"], _vx["c"]))
+        _vv = [_vxm.get(d) for d in days]
+        SKIPSET["vix30"] = {d for d, v in zip(days, _vv) if v and v >= 30}
+        SKIPSET["vix25"] = {d for d, v in zip(days, _vv) if v and v >= 25}
+        SKIPSET["vixj10"] = _hold([days[k] for k in range(5, len(days)) if _vv[k] and _vv[k - 5] and _vv[k] / _vv[k - 5] - 1 >= 0.5], 10)
+        _baa = []
+        for r_ in csv.reader(open(os.path.join(os.path.expanduser("~/.cache/stock_backtest/long/index"), "BAA10Y.csv"))):
+            try:
+                _baa.append((r_[0], float(r_[1])))
+            except (ValueError, IndexError):
+                pass
+        _bd = [x[0] for x in _baa]
+        def _baa_at(d, lag=1):
+            k_ = bisect.bisect_left(_bd, d) - lag
+            return _baa[k_][1] if k_ >= 0 else None
+        _bv = [_baa_at(d) for d in days]
+        SKIPSET["baa20"] = _hold([days[k] for k in range(20, len(days)) if _bv[k] is not None and _bv[k - 20] is not None and _bv[k] - _bv[k - 20] >= 0.25], 10)
+        _sxm = dict(zip(_sxp["date"], _sxc))
+        _sv = [_sxm.get(d) for d in days]
+        SKIPSET["sox10"] = _hold([days[k] for k in range(10, len(days)) if _sv[k] and _sv[k - 10] and _sv[k] / _sv[k - 10] - 1 <= -0.10], 10)
+        SKIPSET["sox15h"] = {days[k] for k in range(60, len(days)) if _sv[k] and max(x for x in _sv[k - 59:k + 1] if x) and _sv[k] / max(x for x in _sv[k - 59:k + 1] if x) - 1 <= -0.15}
+        _qq = bl.load_prices(cache, "QQQ")
+        _qm = dict(zip(_qq["date"], _qq["c"]))
+        _qv = [_qm.get(d) for d in days]
+        _q50 = [sum(_qv[k - 49:k + 1]) / 50 if k >= 49 and None not in _qv[k - 49:k + 1] else None for k in range(len(days))]
+        SKIPSET["qqq50dn"] = {days[k] for k in range(60, len(days)) if _q50[k] and _q50[k - 10] and _qv[k] < _q50[k] < _q50[k - 10]}
+        SKIPSET["sox50dn"] = set(_sx50dn)
+        for k_ in ("vix30", "vix25", "vixj10", "baa20", "sox10", "sox15h", "qqq50dn"):
+            print(f"守りの合図 {k_}: 2015年〜 {sum(1 for d in SKIPSET[k_] if d >= '2015-01-01')}日", file=sys.stderr)
+    except Exception as e_:
+        print("守りの合図を作れなかった", e_, file=sys.stderr)
+    for spec_ in [x for x in os.environ.get("OPT_FLAGUNION", "").split(";") if "=" in x]:   # 例 "u1=vix30|eavg30"
+        nm_, ks_ = spec_.split("=", 1)
+        SKIPSET[nm_] = set().union(*[SKIPSET[k_] for k_ in ks_.split("|")])
+        print(f"合図の組 {nm_}: 2015年〜 {sum(1 for d in SKIPSET[nm_] if d >= '2015-01-01')}日", file=sys.stderr)
+    if os.environ.get("OPT_DUMPFLAGS"):
+        json.dump({k_: sorted(d for d in v_ if isinstance(d, str) and d >= "2014-06-01") for k_, v_ in SKIPSET.items() if isinstance(v_, (set, frozenset))},
+                  open(os.environ["OPT_DUMPFLAGS"], "w"))
+        print("合図の日を書き出した", os.environ["OPT_DUMPFLAGS"], file=sys.stderr)
+        sys.exit(0)
     # 2026-11-13 ユーザーの指示「上昇相場でRSIとMACDの関係、MACDだけ、これに良いニュースを混ぜた時にどうなるか…ニュースも業界全体か個別銘柄かで影響力が違う」→「お願いします」:
     # 合図の日の引けの状況（13の切り口）。どれも合図の日の引けまでに分かる値
     _B4 = sorted((sz_[-1][0], sum(r_[2] for r_ in sz_) / len(sz_)) for sz_ in _seas if len({r_[1] for r_ in sz_}) >= 3)
@@ -5456,6 +5509,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         V1["売り: " + lab_] = {"xsell": (nms_, rr_)}
     V1["売り: 逆張りは買ってから20日で売る"] = {"tstop": (20, RV_)}
     V1["売り: 順張りは終値が買値の10%下で売る"] = {"pstop": (0.10, TR_)}
+    for nm_ in [x for x in os.environ.get("OPT_DYNHALF", "").split(",") if x]:   # 2026-12-05: 守りの合図の日は保有2銘柄まで（合図の名前を環境変数で渡す）
+        V1[f"守り（{nm_}）の日は保有2銘柄まで"] = {"half_in": nm_}
+        V1[f"守り（{nm_}）の日は保有1銘柄まで"] = {"half_in": nm_, "half_n": 1}
     V1["売り: 逆張りは終値が買値の7%下で売る"] = {"pstop": (0.07, RV_)}
     # 2026-12-04 ユーザーの指示「どちらも検証して」: 下げの最中に持っている株を守る（買ってすぐの下げだけ早めに切る。その後は今の15%）
     V1["早めの損切り①急落の底は買ってから5日以内に終値が買値の8%下なら翌朝売る"] = {"pstop": (0.08, ("C",), 5)}
