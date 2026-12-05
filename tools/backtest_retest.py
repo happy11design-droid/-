@@ -4311,7 +4311,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
     for th_ in (0.02, 0.03, 0.04):
         EAVGT[th_] = {sz_[-1][0] for sz_ in _seas if len({r_[1] for r_ in sz_}) == 4 and sum(r_[2] for r_ in sz_) / len(sz_) <= -th_}
     for nm_, src_, n_ in (("e2n20", E2N, 20), ("eavg20", EAVG, 20), ("eavg60", EAVG, 60), ("eavg2_20", EAVGT[0.02], 20), ("eavg4_20", EAVGT[0.04], 20),
-                          ("eavg10", EAVG, 10), ("eavg40", EAVG, 40)):
+                          ("eavg10", EAVG, 10), ("eavg40", EAVG, 40),
+                          # 2026-12-05: 決算㉘の線と長さの近くを確かめる（たまたまの数字かどうか）
+                          ("eavg2_40", EAVGT[0.02], 40), ("eavg4_40", EAVGT[0.04], 40), ("eavg2_60", EAVGT[0.02], 60), ("eavg4_60", EAVGT[0.04], 60),
+                          ("eavg30", EAVG, 30), ("eavg50", EAVG, 50)):
         SKIPSET[nm_] = {days[j_] for d in src_ for j_ in range(di[d], min(len(days), di[d] + n_))}
         LDRSELL[nm_] = {days[di[d] + 1] for d in src_ if di[d] + 1 < len(days)}
     # 2026-11-13 ユーザーの指示「上昇相場でRSIとMACDの関係、MACDだけ、これに良いニュースを混ぜた時にどうなるか…ニュースも業界全体か個別銘柄かで影響力が違う」→「お願いします」:
@@ -5290,6 +5293,17 @@ def opt_stage(base, data, sim, days, ind, cache, part):
           "決算㉖平均−4%以下なら20取引日は保有2銘柄まで": {"half_in": "eavg4_20"},
           "決算㉗平均−3%以下なら10取引日は保有2銘柄まで": {"half_in": "eavg10"},
           "決算㉘平均−3%以下なら40取引日は保有2銘柄まで": {"half_in": "eavg40"},
+          "決算㉜平均−3%以下なら60取引日は保有2銘柄まで": {"half_in": "eavg60"},
+          "決算㉝平均−2%以下なら40取引日は保有2銘柄まで": {"half_in": "eavg2_40"},
+          "決算㉞平均−4%以下なら40取引日は保有2銘柄まで": {"half_in": "eavg4_40"},
+          "決算㉟平均−2%以下なら60取引日は保有2銘柄まで": {"half_in": "eavg2_60"},
+          "決算㊱平均−4%以下なら60取引日は保有2銘柄まで": {"half_in": "eavg4_60"},
+          "決算㊲平均−3%以下なら30取引日は保有2銘柄まで": {"half_in": "eavg30"},
+          "決算㊳平均−3%以下なら50取引日は保有2銘柄まで": {"half_in": "eavg50"},
+          "決算㊴平均−4%以下なら40取引日は保有1銘柄まで": {"half_in": "eavg4_40", "half_n": 1},
+          "決算㊵平均−4%以下なら40取引日は保有3銘柄まで": {"half_in": "eavg4_40", "half_n": 3},
+          "決算㊶平均−4%以下なら翌日にテーマ株を売り40取引日買わない": {"skip": ("eavg4_40", "theme"), "ldrsell": "eavg4_40"},
+          "決算㊷平均−4%以下なら20取引日は保有1銘柄まで": {"half_in": "eavg4_20", "half_n": 1},
           "決算㉙平均−2%以下なら翌日にテーマ株を売り20取引日買わない": {"skip": ("eavg2_20", "theme"), "ldrsell": "eavg2_20"},
           "決算㉚平均−4%以下なら翌日にテーマ株を売り20取引日買わない": {"skip": ("eavg4_20", "theme"), "ldrsell": "eavg4_20"},
           "決算㉛平均−3%以下なら翌日にテーマ株を売り10取引日買わない": {"skip": ("eavg10", "theme"), "ldrsell": "eavg10"},
@@ -5655,7 +5669,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             so_ = LDRSELL[sp["ldrsell"]]
             trs = [{**t, "sell_on": set(t.get("sell_on", ())) | so_} if ((t["x"] != "out") if sp["outside"] else t["ai"]) else t for t in trs]
         if sp.get("half_in"):   # 2026-11-02: 下げの局面の合図は、保有が2銘柄未満のときだけ買う（port の maxheld）
-            trs = [{**t, "maxheld": 2} if t["sd"] in SKIPSET[sp["half_in"]] else t for t in trs]
+            trs = [{**t, "maxheld": sp.get("half_n", 2)} if t["sd"] in SKIPSET[sp["half_in"]] else t for t in trs]
         if sp.get("deeper"):   # 2026-11-04: 引き金の日は、テーマの押し目・急落の底を、直近20取引日の高値から th 以上下げた銘柄だけ買う（もっと下がってから）
             k_, th_ = sp["deeper"]
             trs = [t for t in trs if not (t["sd"] in SKIPSET[k_] and t["rule"] in ("B", "C") and ((t["x"] != "out") if sp["outside"] else t["ai"])
