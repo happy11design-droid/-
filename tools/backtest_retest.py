@@ -5984,6 +5984,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     pv_[d] = 0.5 * v_[d] + 0.5 * ((v_[d] / v_[j_]) * (1 - COST) if j_ is not None and d >= j_ else 1.0)
                 out_.append({**t, "path": pv_, "bd": j_})
             trs = out_
+        if os.environ.get("OPT_RETCAP"):   # 2026-12-07 ユーザーの指示「検証して」: 巡り合わせを除く確かめ。1回の売買の利益を +X までにする（全部の形に同じく当てる）
+            cap_ = float(os.environ["OPT_RETCAP"])
+            trs = [{**t, "path": {d: min(v, 1 + cap_) for d, v in t["path"].items()}} if t.get("path") else t for t in trs]
         return trs, sp
 
     if os.environ.get("OPT_DDSPLIT"):   # 2026-11-02 ユーザーの質問「過去の最大の損失と比べて、今回は損切りした分と含み損の割合はどう違うか」

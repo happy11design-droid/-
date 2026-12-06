@@ -304,6 +304,12 @@ def cmd_review(a):
             w("\n" + cc_.section(cc_.compute(cc_.load_records(a.dir), lambda s_: data.get(s_) or fetch_daily(s_))))
         except Exception as e_:   # 週次レビューを止めない
             w(f"\n## 8. 日ごとに候補を買った場合\n\n計算できなかった（{type(e_).__name__}: {e_}）")
+        # 守りの形（V60d10e20）の答え合わせ。ルールは変えずに記録だけ（2026-12-07 ユーザーの指示「検証して」の確かめ3）
+        try:
+            import replay_defense as rd_
+            w("\n" + rd_.section(a.dir, CAPITAL))
+        except Exception as e_:   # 週次レビューを止めない
+            w(f"\n## 9. 守りの形（V60d10e20）の答え合わせ\n\n計算できなかった（{type(e_).__name__}: {e_}）")
     slip_text, alert = slippage(a.dir)
     if a.slip_out:
         open(a.slip_out, "w", encoding="utf-8").write(slip_text)     # 記録はいつも残す
