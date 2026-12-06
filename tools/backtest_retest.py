@@ -4335,6 +4335,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         SKIPSET["vix30"] = {d for d, v in zip(days, _vv) if v and v >= 30}
         SKIPSET["vix25"] = {d for d, v in zip(days, _vv) if v and v >= 25}
         SKIPSET["vixj10"] = _hold([days[k] for k in range(5, len(days)) if _vv[k] and _vv[k - 5] and _vv[k] / _vv[k - 5] - 1 >= 0.5], 10)
+        for th_ in (40, 50, 60):   # 2026-12-05: VIXの急上昇の線と、その後の日数を変えて確かめる
+            on_ = [days[k] for k in range(5, len(days)) if _vv[k] and _vv[k - 5] and _vv[k] / _vv[k - 5] - 1 >= th_ / 100]
+            for n_ in (5, 10, 15):
+                SKIPSET[f"vixj{th_}_{n_}"] = _hold(on_, n_)
         _baa = []
         for r_ in csv.reader(open(os.path.join(os.path.expanduser("~/.cache/stock_backtest/long/index"), "BAA10Y.csv"))):
             try:
