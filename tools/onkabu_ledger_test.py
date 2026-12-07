@@ -66,16 +66,19 @@ def add_breadth(feats, spy):
     return dict(zip(D, br50)), dict(zip(D, br200))
 
 
-def ledger(feats, start="2015-01-02"):
-    """資金の制約なしの合図の台帳。1件 = 合図の翌日の寄り付きで買い、2倍・−30%・189取引日で手じまうまで"""
+def ledger(feats, start="2015-01-02", end="9999", sig=None, mask_key=None):
+    """資金の制約なしの合図の台帳。1件 = 合図の翌日の寄り付きで買い、2倍・−30%・189取引日で手じまうまで。
+    sig: 合図（None なら今の採用ルールの合図）。mask_key: 合図に重ねる特徴の名前（真偽の配列。売買代金の条件など）"""
     rows = []
     for s, f in feats.items():
-        m = ol.signal(f, SIG) & f["member"]
+        m = ol.signal(f, sig or SIG) & f["member"]
+        if mask_key:
+            m &= f[mask_key]
         m[:260] = False
         D, o, c = f["date"], f["o"], f["c"]
         free_from = 0
         for i in np.nonzero(m)[0]:
-            if i < free_from or D[i] < start or i + 1 >= len(D):
+            if i < free_from or D[i] < start or D[i] > end or i + 1 >= len(D):
                 continue
             j = i + 1
             px = o[j] * (1 + sim.COST)

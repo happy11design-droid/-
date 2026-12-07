@@ -21,6 +21,8 @@
     QQQの終値が上向きの50日線（50日線が10取引日前より上）を上回ったら、その終値で買い直す（現金のあいだの利息はなし）
   - qoff=N: 株を損切りした日から N 取引日は、待っている現金をQQQに置かない（現金）
   - skip=N: 株を損切りした日から N 取引日は、新しい合図を買わない
+  2026-12-07 ユーザーの指示「検証して」（ブレッドスで買う金額を変える形）:
+  - size_fn(銘柄, 合図の日) → 0〜1: 合図の翌日の寄り付きで買う金額を「いつもの金額×この値」にする（残りは待っている現金のまま）。None なら今までどおり
 """
 import random
 
@@ -30,7 +32,7 @@ COST = 0.001
 
 
 def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry="open", cash_px=None, seed=0,
-             capital=6000.0, collect=False, order="random", qtax=False, qstop=None, qoff=None, skip=None):
+             capital=6000.0, collect=False, order="random", qtax=False, qstop=None, qoff=None, skip=None, size_fn=None):
     """order: 枠より多く合図が出たときの選び方。"random"・"mom_desc"（6カ月の上昇が大きい順）・"mom_asc"（小さい順）・
     "rev_desc"（売上の伸びが大きい順）・"vol_asc"（直近1カ月の上昇が小さい順）"""
     rnd = random.Random(seed)
@@ -41,6 +43,7 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
     active = {}      # sym -> dict(sh, px, t, add)
     onk = {}         # sym -> 株数
     pending = []     # (sym, kind, 価格, 期限のt)
+    frac_ = {}       # sym -> 買う金額の割合（size_fn。2026-12-07）
     curve, log = [], []
     n_onk = 0
     # 待っているQQQの状態（2026-11-08）。qB＝持っているQQQの取得金額の合計、inq＝現金をQQQに置いているか
@@ -128,7 +131,12 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
             if o is None:
                 continue
             if kind == "open":
-                buy(s, d, o, t)
+                fr = frac_.pop(s, 1.0)
+                if fr >= 1.0:
+                    buy(s, d, o, t)
+                elif fr > 0:
+                    basis = cash + sum(p["sh"] * p["px"] for p in active.values())
+                    buy(s, d, o, t, amt=basis / slots * fr)
             elif kind == "half":
                 basis = cash + sum(p["sh"] * p["px"] for p in active.values())
                 buy(s, d, o, t, amt=basis / slots / 2)
@@ -196,6 +204,8 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
             c = price(s, d)
             if entry == "open":
                 pending.append((s, "open", 0, t + 1))
+                if size_fn is not None:
+                    frac_[s] = size_fn(s, d)
             elif entry == "half":
                 pending.append((s, "half", 0, t + 1))
             elif entry == "dip5":
