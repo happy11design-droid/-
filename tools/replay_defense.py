@@ -184,7 +184,8 @@ class R2(tr.Replay):
 
 
 FORMS = [("今のルール", {}), ("＋待っている現金をQQQに置く", {"idle": "QQQ"}),
-         ("＋待っている現金をQQQに置く＋守り（V60d10e20）の日は保有2銘柄まで", {"idle": "QQQ", "def": True})]
+         ("＋待っている現金をQQQに置く＋守り（V60d10e20）の日は保有2銘柄まで", {"idle": "QQQ", "def": True}),
+         ("＋守り（V60d10e20）の日は保有2銘柄まで（QQQなし）", {"def": True})]   # 2026-12-07: 最大下落率は下がる形（年率は確かめられない）
 
 
 def run(rec_dir, start, capital, get, earn):
@@ -289,7 +290,7 @@ def main():
         w("\n## 結果\n")
         table(o, a.capital, w)
         res = o["res"]
-        r3 = res[FORMS[2][0]]
+        r3 = res[FORMS[2][0]]   # QQQ＋守り
         if r3["capped"]:
             w("\n## 守りの日に保有2銘柄で見送った買い\n")
             w("| 合図の日 | 買うはずだった日 | 銘柄 | ルール |")
