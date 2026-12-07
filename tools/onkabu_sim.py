@@ -26,6 +26,10 @@
   - onk_exit: 恩株（2倍で55.7%を売った残り）を売る条件。("hi52", X) は終値が52週高値（終値）の (1−X) 以下、("ma200", None) は終値が200日線より下
     （feats に "ma200r"＝終値÷200日線 が要る）。売った代金は待っている現金に戻し、買値からの利益に税。None なら今までどおり持ち続ける
   - onk_side=True: 恩株を売った代金（税引き後）を、次の売買には使わず、別にQQQで持つ（恩株の代わり。売り方の効き目だけを見るため）
+  - onk_back: 恩株を売った後の買い戻し（2026-12-07）。売った代金（税引き後）はその銘柄の分として別にQQQで持ち、
+    "nh"（終値が52週高値）か "ma200"（終値が200日線より上）になった日の終値で、そのQQQを売って（利益に税・手数料）全額で買い戻し、恩株に戻す。
+    買い戻した後も onk_exit の条件でまた売る。onk_exit と一緒に使う
+  - be_stop=(X, "px"|"ma50", Y): 終値が買値の+X以上になった後は、"px" なら終値が買値の (1+Y) 以下、"ma50" なら終値が50日線より下で売る（2026-12-07）
 """
 import random
 
@@ -35,7 +39,8 @@ COST = 0.001
 
 
 def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry="open", cash_px=None, seed=0,
-             capital=6000.0, collect=False, order="random", qtax=False, qstop=None, qoff=None, skip=None, size_fn=None, onk_exit=None, onk_side=False):
+             capital=6000.0, collect=False, order="random", qtax=False, qstop=None, qoff=None, skip=None, size_fn=None, onk_exit=None, onk_side=False,
+             onk_back=None, be_stop=None):
     """order: 枠より多く合図が出たときの選び方。"random"・"mom_desc"（6カ月の上昇が大きい順）・"mom_asc"（小さい順）・
     "rev_desc"（売上の伸びが大きい順）・"vol_asc"（直近1カ月の上昇が小さい順）"""
     rnd = random.Random(seed)
@@ -47,6 +52,7 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
     onk = {}         # sym -> 株数
     onk_px = {}      # sym -> 恩株の買値（税の計算用。onk_exit のときだけ使う）
     side = 0.0       # 恩株を売った代金を別に置いたQQQ（onk_side）
+    rsv = {}         # sym -> [QQQで持つ金額, 取得金額]（onk_back: 買い戻しを待つ代金）
     pending = []     # (sym, kind, 価格, 期限のt)
     frac_ = {}       # sym -> 買う金額の割合（size_fn。2026-12-07）
     curve, log = [], []
@@ -131,6 +137,9 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
             cash *= cash_px[d] / cash_px[days[t - 1]]
         if cash_px and side > 0 and t > 0 and d in cash_px and days[t - 1] in cash_px:
             side *= cash_px[d] / cash_px[days[t - 1]]
+        if cash_px and rsv and t > 0 and d in cash_px and days[t - 1] in cash_px:
+            for r_ in rsv.values():
+                r_[0] *= cash_px[d] / cash_px[days[t - 1]]
         # 1) 寄り付き・指値の約定
         keep = []
         for s, kind, lim, exp in pending:
@@ -170,8 +179,13 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
                 n_onk += 1
             elif stop is not None and c <= p["px"] * (1 - stop):
                 sell(s, d, c, "損切り")
+            elif be_stop is not None and p.get("be") and (
+                    c <= p["px"] * (1 + be_stop[2]) if be_stop[1] == "px" else feats[s]["ma50"][pos[s][d]] < 1.0):
+                sell(s, d, c, "引き上げた損切り")
             elif t - p["t"] >= T:
                 sell(s, d, c, "時間")
+            elif be_stop is not None and not p.get("be") and c >= p["px"] * (1 + be_stop[0]):
+                p["be"] = True
             elif p.get("add") and c >= p["px"] * 1.10:
                 # 残り半分（簡単のため、翌日の寄り付きでなく今日の終値で買う）
                 basis = cash + sum(q["sh"] * q["px"] for q in active.values())
@@ -202,13 +216,34 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
                     c = f_["c"][k_]
                     proceeds = onk[s] * c * (1 - COST)
                     net_ = proceeds - TAX * max(0.0, proceeds - onk[s] * onk_px[s])
-                    if onk_side:
+                    if onk_back is not None:
+                        if qtax:
+                            net_ *= 1 - COST
+                        r_ = rsv.setdefault(s, [0.0, 0.0])
+                        r_[0] += net_
+                        r_[1] += net_
+                    elif onk_side:
                         side += net_
                     else:
                         cash_add(net_)
                     if collect:
                         log.append((s, d, d, c / onk_px[s], "恩株の売り"))
                     del onk[s]
+        for s in list(rsv):   # 買い戻し（その日に売った銘柄は、条件が両立しないので同じ日に買い戻すことはない）
+            k_ = pos[s].get(d)
+            if k_ is None:
+                continue
+            f_ = feats[s]
+            if (f_["nh"][k_] if onk_back == "nh" else f_["ma200r"][k_] > 1.0):
+                amt_, b_ = rsv.pop(s)
+                net_ = amt_ * (1 - COST) - TAX * max(0.0, amt_ - b_) if qtax else amt_
+                px_ = f_["c"][k_] * (1 + COST)
+                sh_ = net_ / px_
+                prev = onk.get(s, 0.0)
+                onk_px[s] = (prev * onk_px.get(s, px_) + sh_ * px_) / (prev + sh_)
+                onk[s] = prev + sh_
+                if collect:
+                    log.append((s, d, d, f_["c"][k_], "恩株の買い戻し"))
         # 3) 合図
         today = [s for s in sig_by_day.get(d, ()) if s not in active and not any(q[0] == s for q in pending)] if t > st_["skip"] else []
         rnd.shuffle(today)
@@ -270,7 +305,7 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
                     if qtax:
                         cash *= 1 - COST
                     st_["inq"], st_["qB"], st_["qpeak"] = True, cash, q
-        eq = cash + side
+        eq = cash + side + sum(r_[0] for r_ in rsv.values())
         for s, p in active.items():
             c = price(s, d)
             eq += p["sh"] * (c if c is not None else feats[s]["c"][-1])

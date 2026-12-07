@@ -17,7 +17,11 @@ onk     … 恩株（2倍で55.7%を売った残り）に売る条件を付け�
 vol     … 合図の銘柄の値動きの大きさ（直近60日・126日の日々の値動きの年率）で買う金額を減らす（基準÷その銘柄の値、1倍まで）。
           基準は2015〜2020年の合図の日の値の25・50・75パーセンタイル（成績を見ずに決める）。
 
-使い方: python3 tools/onkabu_next_test.py robust|onk|vol [--draws 1000] [--out ファイル]
+back    … A: 恩株を売った後に買い戻す形（売った代金はその銘柄の分として別にQQQで持ち、52週高値の更新か200日線の上への戻りで全額を買い戻す）
+be      … B: 終値で+X%以上になった後は、損切りを買値（または50日線割れ）に引き上げる形
+more    … A・Bの補足（Aの売りと買い戻しの値段、Bを資金の制約なしの台帳で）
+
+使い方: python3 tools/onkabu_next_test.py robust|onk|vol|back|be [--draws 1000] [--out ファイル]
 """
 import argparse
 import datetime as dt
@@ -77,7 +81,7 @@ def period_inputs(cond, drop=()):
     return days, sbd, {s: feats[s] for s in syms}
 
 
-def run1(cond, size_fn=None, onk_exit=None, drop=(), want_curve=False, onk_side=False):
+def run1(cond, size_fn=None, onk_exit=None, drop=(), want_curve=False, onk_side=False, kw=None):
     days, sbd, fs = period_inputs(cond, drop)
     calls = []
     fn2 = None
@@ -90,7 +94,7 @@ def run1(cond, size_fn=None, onk_exit=None, drop=(), want_curve=False, onk_side=
         def fn2(s, d):
             calls.append((s, d, 1.0))
             return 1.0
-    r = sim.simulate(fs, days, sbd, cash_px=G["qqq"], seed=0, collect=True, qtax=True, size_fn=fn2, onk_exit=onk_exit, onk_side=onk_side, **lt.CFG)
+    r = sim.simulate(fs, days, sbd, cash_px=G["qqq"], seed=0, collect=True, qtax=True, size_fn=fn2, onk_exit=onk_exit, onk_side=onk_side, **(kw or {}), **lt.CFG)
     c, m = sim.metrics(r["curve"], days)
     out = {"cagr": c, "mdd": m, "log": r["log"], "calls": calls, "n_red": sum(1 for x in calls if x[2] < 1.0)}
     if want_curve:
@@ -99,8 +103,8 @@ def run1(cond, size_fn=None, onk_exit=None, drop=(), want_curve=False, onk_side=
     return out
 
 
-def run4(size_fn=None, onk_exit=None, drops=None, want_curve=False, onk_side=False):
-    return [run1(c, size_fn, onk_exit, (drops or {}).get(c[0], ()), want_curve, onk_side) for c in bs.CONDS]
+def run4(size_fn=None, onk_exit=None, drops=None, want_curve=False, onk_side=False, kw=None):
+    return [run1(c, size_fn, onk_exit, (drops or {}).get(c[0], ()), want_curve, onk_side, kw) for c in bs.CONDS]
 
 
 def cells(res):
@@ -161,10 +165,10 @@ def boot_month(cb, cc, days, n=10000, seed=7):
     return win_c / n, win_m / n, win_both / n
 
 
-def robust(w, name, size_fn=None, onk_exit=None, neighbors=(), rand_frac=None, draws=1000):
+def robust(w, name, size_fn=None, onk_exit=None, neighbors=(), rand_frac=None, draws=1000, kw=None):
     """候補 name（size_fn か onk_exit）に4つの手順を当てて、表を w に書く"""
     base = run4(want_curve=True)
-    cand = run4(size_fn, onk_exit, want_curve=True)
+    cand = run4(size_fn, onk_exit, want_curve=True, kw=kw)
     w(f"\n### 手順を当てた候補: {name}\n")
     h1, h2 = head()
     w(h1)
@@ -179,7 +183,7 @@ def robust(w, name, size_fn=None, onk_exit=None, neighbors=(), rand_frac=None, d
     for k in (0, 1, 2, 3):
         drops = top_trades(base, k) if k else None
         b_ = run4(drops=drops) if k else base
-        c_ = run4(size_fn, onk_exit, drops=drops) if k else cand
+        c_ = run4(size_fn, onk_exit, drops=drops, kw=kw) if k else cand
         nb = sum(1 for r, b in zip(c_, b_) if r["cagr"] > b["cagr"] + 1e-9 and r["mdd"] < b["mdd"] - 1e-9)
         lab = "、".join(f"{s} {a[:7]}" for s, a, b in (drops or {}).get(bs.CONDS[2][0], []))
         w(f"| {k} | " + " | ".join(f"{(r['cagr'] - b['cagr']) * 100:+.1f}pt／{(r['mdd'] - b['mdd']) * 100:+.0f}pt" for r, b in zip(c_, b_)) + f" | {nb}/4 | {lab or '—'} |")
@@ -213,8 +217,9 @@ def robust(w, name, size_fn=None, onk_exit=None, neighbors=(), rand_frac=None, d
         w("| 形 | " + " | ".join(f"{c[0]} 年率の差／最大下落率の差" for c in bs.CONDS) + " |")
         w("|---|" + "---|" * len(bs.CONDS))
         diffs = []
-        for nm_, fn_, ox_ in neighbors:
-            rr = run4(fn_, ox_)
+        for nb_ in neighbors:
+            nm_, fn_, ox_ = nb_[:3]
+            rr = run4(fn_, ox_, kw=nb_[3] if len(nb_) > 3 else kw)
             dd = [(r["cagr"] - b["cagr"], r["mdd"] - b["mdd"]) for r, b in zip(rr, base)]
             diffs.append(dd)
             w(f"| {nm_} | " + " | ".join(f"{a * 100:+.1f}pt／{b * 100:+.0f}pt" for a, b in dd) + " |")
@@ -390,15 +395,159 @@ def cmd_vol(a, L):
     robust(w, near, size_fn=vol_fn(n, ref), neighbors=nb, rand_frac="基準÷値動き", draws=a.draws)
 
 
+def cmd_back(a, L):
+    """A: 恩株を売った後に買い戻す形（2026-12-07 ユーザーの指示「Aとbを検証」）"""
+    w = L.append
+    w("## A. 恩株を売った後に買い戻す形（売った代金はその銘柄の分として別にQQQで持ち、条件で全額を買い戻して恩株に戻す。売るたび・QQQを売るたびの利益に20.315%の税）\n")
+    base = run4()
+    h1, h2 = head(" | 恩株を売った回数／買い戻した回数（2015年〜NVDAを除く）")
+    w(h1)
+    w(h2)
+    w(f"| 今のルール（持ち続ける） | {cells(base)} | — | — | 0／0 |")
+    forms = [("52週高値から−25%で売り、52週高値の更新で買い戻す", ("hi52", 0.25), "nh"),
+             ("52週高値から−30%で売り、52週高値の更新で買い戻す", ("hi52", 0.30), "nh"),
+             ("52週高値から−35%で売り、52週高値の更新で買い戻す", ("hi52", 0.35), "nh"),
+             ("52週高値から−50%で売り、52週高値の更新で買い戻す", ("hi52", 0.50), "nh"),
+             ("200日線割れで売り、200日線の上に戻ったら買い戻す", ("ma200", None), "ma200"),
+             ("200日線割れで売り、52週高値の更新で買い戻す", ("ma200", None), "nh")]
+    res = {}
+    for nm, ox, bk in forms:
+        rr = run4(onk_exit=ox, kw={"onk_back": bk})
+        res[nm] = rr
+        nc, nmd = better(rr, base)
+        lg = rr[2]["log"]
+        ns = sum(1 for x in lg if x[4] == "恩株の売り")
+        nbk = sum(1 for x in lg if x[4] == "恩株の買い戻し")
+        w(f"| {nm} | {cells(rr)} | {nc}/4 | {nmd}/4 | {ns}／{nbk} |")
+        print(w.__self__[-1], flush=True)
+    best = [nm for nm, rr in res.items() if better(rr, base) == (4, 4)]
+    w("\n4つの期間とも年率も最大下落率も良い形: " + ("、".join(best) if best else "なし"))
+    # 売りと買い戻しの記録（一番近かった形）
+    near = max(res, key=lambda k: (sum(better(res[k], base)), better(res[k], base)[1]))
+    w(f"\n一番近かった形の売りと買い戻し: {near}\n")
+    for cond, rr in zip(bs.CONDS, res[near]):
+        ev = [x for x in rr["log"] if x[4] in ("恩株の売り", "恩株の買い戻し")]
+        w(f"- {cond[0]}: " + ("、".join(f"{s} {d}{'売り' if why == '恩株の売り' else '買い戻し'}" for s, d, _, _, why in ev) or "なし"))
+    for nm in best[:1]:
+        ox, bk = [(o, b) for n2, o, b in forms if n2 == nm][0]
+        nb = [(n2, None, o2, {"onk_back": b2}) for n2, o2, b2 in forms if b2 == bk and o2[0] == ox[0]]
+        robust(w, nm, onk_exit=ox, neighbors=nb, draws=a.draws, kw={"onk_back": bk})
+
+
+def cmd_be(a, L):
+    """B: 終値で+X%以上になった後は損切りを買値（または50日線割れ）に引き上げる形（2026-12-07）"""
+    w = L.append
+    w("## B. 終値で+X%以上になった後は、損切りを買値に引き上げる形（2倍で55.7%を売る・−30%・189取引日はそのまま）\n")
+    base = run4()
+    h1, h2 = head(" | 引き上げた損切りで売った回数（2015年〜NVDAを除く）")
+    w(h1)
+    w(h2)
+    w(f"| 今のルール | {cells(base)} | — | — | 0 |")
+    forms = [(f"+{int(x * 100)}%の後は買値で売る", (x, "px", 0.0)) for x in (0.30, 0.40, 0.50, 0.60, 0.75)]
+    forms.append(("+50%の後は50日線割れで売る", (0.50, "ma50", 0.0)))
+    res = {}
+    for nm, be in forms:
+        rr = run4(kw={"be_stop": be})
+        res[nm] = rr
+        nc, nmd = better(rr, base)
+        n_ = sum(1 for x in rr[2]["log"] if x[4] == "引き上げた損切り")
+        w(f"| {nm} | {cells(rr)} | {nc}/4 | {nmd}/4 | {n_} |")
+        print(w.__self__[-1], flush=True)
+    best = [nm for nm, rr in res.items() if better(rr, base) == (4, 4)]
+    w("\n4つの期間とも年率も最大下落率も良い形: " + ("、".join(best) if best else "なし"))
+    near = max(res, key=lambda k: (sum(better(res[k], base)), better(res[k], base)[1]))
+    w(f"\n一番近かった形で、引き上げた損切りで売った売買（売った日の終値の買値比と、今のルールでの手じまい）: {near}\n")
+    for cond, rr, b in zip(bs.CONDS, res[near], base):
+        bl = {(x[0], x[1]): x for x in b["log"] if x[4] in ("2倍", "損切り", "時間", "上場廃止")}
+        ev = [x for x in rr["log"] if x[4] == "引き上げた損切り"]
+        parts = []
+        for s, d0, d1, m, why in ev:
+            o = bl.get((s, d0))
+            parts.append(f"{s} {d1} {m:.2f}倍" + (f"（今のルール: {o[4]} {o[3]:.2f}倍）" if o else "（今のルールでは買っていない）"))
+        w(f"- {cond[0]}: " + ("、".join(parts) or "なし"))
+    for nm in best[:1]:
+        be = dict(forms)[nm]
+        nb = [(n2, None, None, {"be_stop": b2}) for n2, b2 in forms if b2[1] == be[1]]
+        robust(w, nm, neighbors=nb, draws=a.draws, kw={"be_stop": be})
+
+
+def cmd_more(a, L):
+    """A・Bの補足: Aの売りと買い戻しの値段、Bを資金の制約なしの台帳で（2026-12-07）"""
+    w = L.append
+    feats = G["feats"]
+    w("## A の補足: 売りと買い戻しの値段（売った日の終値 → 買い戻した日の終値。買い戻しの方が高ければ、同じ株数は戻らない）\n")
+    for nm, ox, bk in (("52週高値から−25%で売り、52週高値の更新で買い戻す", ("hi52", 0.25), "nh"),
+                       ("200日線割れで売り、200日線の上に戻ったら買い戻す", ("ma200", None), "ma200")):
+        w(f"\n### {nm}\n")
+        w("| 期間 | 銘柄 | 売った日 | 売った日の終値 | 買い戻した日 | 買い戻した日の終値 | 買い戻し÷売り | 期間の最後の終値（買い戻していない場合） |")
+        w("|---|---|---|---|---|---|---|---|")
+        for cond in bs.CONDS:
+            rr = run1(cond, onk_exit=ox, kw={"onk_back": bk})
+            days = period_inputs(cond)[0]
+            open_ = {}
+            for s_, d, _, v, why in rr["log"]:
+                f = feats[s_]
+                if why == "恩株の売り":
+                    open_.setdefault(s_, []).append((d, f["c"][f["_pos"][d]]))
+                elif why == "恩株の買い戻し":
+                    d0, c0 = open_[s_].pop(0)
+                    w(f"| {cond[0]} | {s_} | {d0} | {c0:.2f} | {d} | {v:.2f} | {v / c0:.2f}倍 | — |")
+            for s_, lst in open_.items():
+                f = feats[s_]
+                ke = max(k for k, dd in enumerate(f["date"]) if dd <= days[-1])
+                for d0, c0 in lst:
+                    w(f"| {cond[0]} | {s_} | {d0} | {c0:.2f} | — | — | — | {f['c'][ke]:.2f}（{f['c'][ke] / c0:.2f}倍） |")
+        print("\n".join(w.__self__[-12:]), flush=True)
+    w("\n## B の補足: 資金の制約なしの台帳で、損切りを買値に引き上げた場合（2015年以降の合図。1件 = 合図の翌日の寄り付きで買い、2倍・−30%・189取引日まで）\n")
+    w("引き上げた損切りが働いた件数と、その売買の今のルールでの手じまい。差は「引き上げた損切りで売った倍率−今のルールの倍率」"
+      "（2倍の売買は2倍の時点の倍率で比べ、その後の恩株の値動きは入れない）。\n")
+    for lab, sig in (("A: 今の合図（売上の条件あり）", lt.SIG), ("B: 売上の条件なし（参考）", {**lt.SIG, "rev": None})):
+        rows = lt.ledger(feats, "2015-01-02", "9999", sig)
+        w(f"\n#### {lab}: {len(rows)} 件\n")
+        w("| 形 | 働いた件数 | うち今のルールで2倍 | うち損切り | うち期限・保有中 | 差の合計 | 差の平均 |")
+        w("|---|---|---|---|---|---|---|")
+        names = {}
+        for x in (0.30, 0.40, 0.50, 0.60, 0.75):
+            n = n2 = ns = nt = 0
+            diffs = []
+            names[x] = []
+            for r in rows:
+                f = feats[r["sym"]]
+                j = f["_pos"][r["buy"]]
+                px = f["o"][j] * (1 + sim.COST)
+                flag = False
+                for k in range(j, f["_pos"][r["end"]] + 1):
+                    c = f["c"][k]
+                    if c >= 2 * px or c <= px * 0.7 or k - j >= lt.CFG["T"]:
+                        break
+                    if flag and c <= px:
+                        n += 1
+                        if r["how"] == "2倍":
+                            n2 += 1
+                        elif r["how"] == "損切り":
+                            ns += 1
+                        else:
+                            nt += 1
+                        diffs.append(c * (1 - sim.COST) / px - (1 + r["ret"]))
+                        names[x].append(f"{r['sym']} {r['buy']}→{f['date'][k]} {c / px:.2f}倍（今のルール: {r['how']} {1 + r['ret']:.2f}倍）")
+                        break
+                    if c >= px * (1 + x):
+                        flag = True
+            w(f"| +{int(x * 100)}%の後は買値で売る | {n} | {n2} | {ns} | {nt} | {sum(diffs):+.2f} | {(st.mean(diffs) if diffs else 0):+.3f} |")
+        for x in (0.30, 0.40):
+            w(f"\n+{int(x * 100)}%の後は買値で売る形が働いた売買（買った日→売った日、売った倍率）: " + "、".join(names[x]))
+        print("\n".join(w.__self__[-10:]), flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["robust", "onk", "vol"])
+    ap.add_argument("cmd", choices=["robust", "onk", "vol", "back", "be", "more"])
     ap.add_argument("--draws", type=int, default=1000)
     ap.add_argument("--out")
     a = ap.parse_args()
     spy, feats, qqq = setup()
     L = [f"株価の最終日: {spy['date'][-1]}。比べる相手は今の採用ルール（QQQの税・手数料込み）。\n"]
-    {"robust": cmd_robust, "onk": cmd_onk, "vol": cmd_vol}[a.cmd](a, L)
+    {"robust": cmd_robust, "onk": cmd_onk, "vol": cmd_vol, "back": cmd_back, "be": cmd_be, "more": cmd_more}[a.cmd](a, L)
     txt = "\n".join(L) + "\n"
     if a.out:
         open(a.out, "w", encoding="utf-8").write(txt)
