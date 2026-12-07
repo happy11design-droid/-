@@ -4337,7 +4337,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         SKIPSET["vixj10"] = _hold([days[k] for k in range(5, len(days)) if _vv[k] and _vv[k - 5] and _vv[k] / _vv[k - 5] - 1 >= 0.5], 10)
         for th_ in (40, 50, 60):   # 2026-12-05: VIXの急上昇の線と、その後の日数を変えて確かめる
             on_ = [days[k] for k in range(5, len(days)) if _vv[k] and _vv[k - 5] and _vv[k] / _vv[k - 5] - 1 >= th_ / 100]
-            for n_ in (5, 10, 15):
+            for n_ in (5, 10, 15, 20, 30):   # 20・30 は 2026-12-07（守りを長く持って早めに解く形の確かめ）
                 SKIPSET[f"vixj{th_}_{n_}"] = _hold(on_, n_)
         _baa = []
         for r_ in csv.reader(open(os.path.join(os.path.expanduser("~/.cache/stock_backtest/long/index"), "BAA10Y.csv"))):
@@ -4361,13 +4361,23 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         _q50 = [sum(_qv[k - 49:k + 1]) / 50 if k >= 49 and None not in _qv[k - 49:k + 1] else None for k in range(len(days))]
         SKIPSET["qqq50dn"] = {days[k] for k in range(60, len(days)) if _q50[k] and _q50[k - 10] and _qv[k] < _q50[k] < _q50[k - 10]}
         SKIPSET["sox50dn"] = set(_sx50dn)
+        # 2026-12-07 ユーザーの指示「1と2を検証して」: 守りを早めに解く条件（その日の引けで分かる値）。守りの合図の日と重ねて（&）使う
+        _s50 = [sum(_sv[k - 49:k + 1]) / 50 if k >= 49 and None not in _sv[k - 49:k + 1] else None for k in range(len(days))]
+        _s20 = [sum(_sv[k - 19:k + 1]) / 20 if k >= 19 and None not in _sv[k - 19:k + 1] else None for k in range(len(days))]
+        SKIPSET["soxb50"] = {days[k] for k in range(len(days)) if _s50[k] and _sv[k] < _s50[k]}   # SOXの終値が50日線より下
+        SKIPSET["soxb20"] = {days[k] for k in range(len(days)) if _s20[k] and _sv[k] < _s20[k]}   # SOXの終値が20日線より下
+        SKIPSET["qqqb50"] = {days[k] for k in range(len(days)) if _q50[k] and _qv[k] < _q50[k]}   # QQQの終値が50日線より下
+        SKIPSET["vix20"] = {d for d, v in zip(days, _vv) if v and v >= 20}   # VIXが20以上
         for k_ in ("vix30", "vix25", "vixj10", "baa20", "sox10", "sox15h", "qqq50dn"):
             print(f"守りの合図 {k_}: 2015年〜 {sum(1 for d in SKIPSET[k_] if d >= '2015-01-01')}日", file=sys.stderr)
     except Exception as e_:
         print("守りの合図を作れなかった", e_, file=sys.stderr)
     for spec_ in [x for x in os.environ.get("OPT_FLAGUNION", "").split(";") if "=" in x]:   # 例 "u1=vix30|eavg30"
         nm_, ks_ = spec_.split("=", 1)
-        SKIPSET[nm_] = set().union(*[SKIPSET[k_] for k_ in ks_.split("|")])
+        if "&" in ks_:   # 2026-12-07: 重なる日だけ（例 "r1=V60d10e20&soxb50" ＝守りの日のうちSOXが50日線より下の日）
+            SKIPSET[nm_] = set.intersection(*[set(SKIPSET[k_]) for k_ in ks_.split("&")])
+        else:
+            SKIPSET[nm_] = set().union(*[SKIPSET[k_] for k_ in ks_.split("|")])
         print(f"合図の組 {nm_}: 2015年〜 {sum(1 for d in SKIPSET[nm_] if d >= '2015-01-01')}日", file=sys.stderr)
     if os.environ.get("OPT_DUMPFLAGS"):
         json.dump({k_: sorted(d for d in v_ if isinstance(d, str) and d >= "2014-06-01") for k_, v_ in SKIPSET.items() if isinstance(v_, (set, frozenset))},
@@ -5516,6 +5526,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
     for nm_ in [x for x in os.environ.get("OPT_DYNHALF", "").split(",") if x]:   # 2026-12-05: 守りの合図の日は保有2銘柄まで（合図の名前を環境変数で渡す）
         V1[f"守り（{nm_}）の日は保有2銘柄まで"] = {"half_in": nm_}
         V1[f"守り（{nm_}）の日は保有1銘柄まで"] = {"half_in": nm_, "half_n": 1}
+        V1[f"守り（{nm_}）の日は保有3銘柄まで"] = {"half_in": nm_, "half_n": 3}   # 2026-12-07: 減らし方の度合い
+        V1[f"守り（{nm_}）の日は1銘柄の金額を半分"] = {"half_sz": nm_, "half_szm": 0.5}
+        V1[f"守り（{nm_}）の日は1銘柄の金額を4分の3"] = {"half_sz": nm_, "half_szm": 0.75}
     V1["売り: 逆張りは終値が買値の7%下で売る"] = {"pstop": (0.07, RV_)}
     # 2026-12-04 ユーザーの指示「どちらも検証して」: 下げの最中に持っている株を守る（買ってすぐの下げだけ早めに切る。その後は今の15%）
     V1["早めの損切り①急落の底は買ってから5日以内に終値が買値の8%下なら翌朝売る"] = {"pstop": (0.08, ("C",), 5)}
@@ -5730,6 +5743,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             trs = [{**t, "sell_on": set(t.get("sell_on", ())) | so_} if ((t["x"] != "out") if sp["outside"] else t["ai"]) else t for t in trs]
         if sp.get("half_in"):   # 2026-11-02: 下げの局面の合図は、保有が2銘柄未満のときだけ買う（port の maxheld）
             trs = [{**t, "maxheld": sp.get("half_n", 2)} if t["sd"] in SKIPSET[sp["half_in"]] else t for t in trs]
+        if sp.get("half_sz"):   # 2026-12-07: 守りの合図の日は1銘柄の金額をこの倍率にする（port の szm）
+            trs = [{**t, "szm": t.get("szm", 1.0) * sp["half_szm"]} if t["sd"] in SKIPSET[sp["half_sz"]] else t for t in trs]
         if sp.get("deeper"):   # 2026-11-04: 引き金の日は、テーマの押し目・急落の底を、直近20取引日の高値から th 以上下げた銘柄だけ買う（もっと下がってから）
             k_, th_ = sp["deeper"]
             trs = [t for t in trs if not (t["sd"] in SKIPSET[k_] and t["rule"] in ("B", "C") and ((t["x"] != "out") if sp["outside"] else t["ai"])
