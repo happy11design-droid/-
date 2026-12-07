@@ -23,6 +23,9 @@
   - skip=N: 株を損切りした日から N 取引日は、新しい合図を買わない
   2026-12-07 ユーザーの指示「検証して」（ブレッドスで買う金額を変える形）:
   - size_fn(銘柄, 合図の日) → 0〜1: 合図の翌日の寄り付きで買う金額を「いつもの金額×この値」にする（残りは待っている現金のまま）。None なら今までどおり
+  - onk_exit: 恩株（2倍で55.7%を売った残り）を売る条件。("hi52", X) は終値が52週高値（終値）の (1−X) 以下、("ma200", None) は終値が200日線より下
+    （feats に "ma200r"＝終値÷200日線 が要る）。売った代金は待っている現金に戻し、買値からの利益に税。None なら今までどおり持ち続ける
+  - onk_side=True: 恩株を売った代金（税引き後）を、次の売買には使わず、別にQQQで持つ（恩株の代わり。売り方の効き目だけを見るため）
 """
 import random
 
@@ -32,7 +35,7 @@ COST = 0.001
 
 
 def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry="open", cash_px=None, seed=0,
-             capital=6000.0, collect=False, order="random", qtax=False, qstop=None, qoff=None, skip=None, size_fn=None):
+             capital=6000.0, collect=False, order="random", qtax=False, qstop=None, qoff=None, skip=None, size_fn=None, onk_exit=None, onk_side=False):
     """order: 枠より多く合図が出たときの選び方。"random"・"mom_desc"（6カ月の上昇が大きい順）・"mom_asc"（小さい順）・
     "rev_desc"（売上の伸びが大きい順）・"vol_asc"（直近1カ月の上昇が小さい順）"""
     rnd = random.Random(seed)
@@ -42,6 +45,8 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
     cash = capital
     active = {}      # sym -> dict(sh, px, t, add)
     onk = {}         # sym -> 株数
+    onk_px = {}      # sym -> 恩株の買値（税の計算用。onk_exit のときだけ使う）
+    side = 0.0       # 恩株を売った代金を別に置いたQQQ（onk_side）
     pending = []     # (sym, kind, 価格, 期限のt)
     frac_ = {}       # sym -> 買う金額の割合（size_fn。2026-12-07）
     curve, log = [], []
@@ -99,7 +104,9 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
         if collect:
             log.append((s, p["d0"], d, px / p["px"], why))
         if frac < 1.0:
-            onk[s] = onk.get(s, 0.0) + p["sh"] - sh
+            prev = onk.get(s, 0.0)
+            onk_px[s] = (prev * onk_px.get(s, p["px"]) + (p["sh"] - sh) * p["px"]) / (prev + p["sh"] - sh)
+            onk[s] = prev + p["sh"] - sh
         del active[s]
 
     def buy(s, d, px, t, amt=None):
@@ -122,6 +129,8 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
     for t, d in enumerate(days):
         if cash_px and st_["inq"] and t > 0 and cash > 0 and d in cash_px and days[t - 1] in cash_px:
             cash *= cash_px[d] / cash_px[days[t - 1]]
+        if cash_px and side > 0 and t > 0 and d in cash_px and days[t - 1] in cash_px:
+            side *= cash_px[d] / cash_px[days[t - 1]]
         # 1) 寄り付き・指値の約定
         keep = []
         for s, kind, lim, exp in pending:
@@ -182,6 +191,24 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
                 c = feats[s]["c"][-1]
                 cash_add(onk[s] * c * (1 - COST) * (1 - TAX))
                 del onk[s]
+            elif onk_exit is not None:
+                k_ = pos[s].get(d)
+                if k_ is None:
+                    continue
+                kind_, x_ = onk_exit
+                f_ = feats[s]
+                hit_ = (f_["hi52"][k_] <= 1 - x_) if kind_ == "hi52" else (f_["ma200r"][k_] < 1.0)
+                if hit_:
+                    c = f_["c"][k_]
+                    proceeds = onk[s] * c * (1 - COST)
+                    net_ = proceeds - TAX * max(0.0, proceeds - onk[s] * onk_px[s])
+                    if onk_side:
+                        side += net_
+                    else:
+                        cash_add(net_)
+                    if collect:
+                        log.append((s, d, d, c / onk_px[s], "恩株の売り"))
+                    del onk[s]
         # 3) 合図
         today = [s for s in sig_by_day.get(d, ()) if s not in active and not any(q[0] == s for q in pending)] if t > st_["skip"] else []
         rnd.shuffle(today)
@@ -243,7 +270,7 @@ def simulate(feats, days, sig_by_day, slots=4, stop=None, T=252, rot=None, entry
                     if qtax:
                         cash *= 1 - COST
                     st_["inq"], st_["qB"], st_["qpeak"] = True, cash, q
-        eq = cash
+        eq = cash + side
         for s, p in active.items():
             c = price(s, d)
             eq += p["sh"] * (c if c is not None else feats[s]["c"][-1])
