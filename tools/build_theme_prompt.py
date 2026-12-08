@@ -118,9 +118,19 @@ def main():
     batches.append(cur)
     for k, bt in enumerate(batches, 1):
         th = theme
-        if len(fill(bt)) > LIMIT:   # 1銘柄だけで超える（bt は1銘柄）: ニュース → テーマ全体のニュースの順に末尾から縮める
+        if len(fill(bt)) > LIMIT and len(bt) == 1:
+            # 1銘柄だけで超えるとき、ニュースを縮める前に、数値データの補助的な部分を落とす（2026-12-09）:
+            # ①チャート表示期間内の大きな値動き ②全項目が「—」の決算表 ③テーマの1節（グループの強さの表。2節の全体の状態は残す）
             head, nw, data = bt[0]
-            over = len(fill(bt)) - LIMIT + len(CUT)
+            d2 = re.sub(r"\n*【チャート表示期間内の大きな値動き】.*?(?=\n\n【|\Z)", "", data, flags=re.S)
+            d2 = re.sub(r"\n*【決算の中身[^\n]*\n(?:\|[^\n]*\n?)+(?:- 直近の四半期[^\n]*—[^\n]*)?", "", d2) if re.search(r"\| 20\d\d-\d\d-\d\d \| — \| — \|", d2) and not re.search(r"\| 20\d\d-\d\d-\d\d \| [0-9-]", d2) else d2
+            bt = [(head, nw, d2.strip())]
+            if len(fill(bt)) > LIMIT and "## 2." in th:
+                th = th[th.index("## 2."):]
+            print(f"{head.splitlines()[0][3:]}: 数値データの補助部分（大きな値動き等）を省きました", file=sys.stderr)
+        if len(fill(bt, th)) > LIMIT:   # 1銘柄だけで超える（bt は1銘柄）: ニュース → テーマ全体のニュースの順に末尾から縮める
+            head, nw, data = bt[0]
+            over = len(fill(bt, th)) - LIMIT + len(CUT)
             if len(nw) > over:
                 bt = [(head, nw[:len(nw) - over] + CUT, data)]
             elif "テーマ全体のニュース" in th:
