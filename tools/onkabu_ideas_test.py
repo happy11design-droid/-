@@ -96,6 +96,22 @@ def setup():
             l6 = np.full(n, np.nan)
             l6[126:] = np.log(c[126:] / c[:-126])
             f["share6"] = np.where(l12 > 0, l6 / l12, np.nan)   # 12か月の上昇のうち直近6か月の割合
+        # 2026-12-09（前回の優先7 上がり方）: 静かな月（直近21日の日々の値動き÷126日の日々の値動き）・直近21日の最大の1日の上げ・直近90日に+15%の日
+        lr1 = np.full(n, np.nan)
+        lr1[1:] = np.log(c[1:] / c[:-1])
+        sd21 = np.full(n, np.nan)
+        sd126 = np.full(n, np.nan)
+        mx21 = np.full(n, np.nan)
+        b15 = np.zeros(n, bool)
+        for i in range(127, n):
+            sd21[i] = np.std(lr1[i - 20:i + 1])
+            sd126[i] = np.std(lr1[i - 125:i + 1])
+            mx21[i] = np.exp(np.max(lr1[i - 20:i + 1])) - 1
+            b15[i] = bool((np.exp(lr1[max(1, i - 89):i + 1]) - 1 >= 0.15).any())
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f["quiet"] = sd21 / sd126
+        f["max21"] = mx21
+        f["big15"] = b15
         f["vr60_252"] = _sma(f["v"], 60) / _sma(f["v"], 252)
         v126 = _sma(f["v"], 126)
         prev252 = np.full(n, np.nan)
@@ -625,6 +641,16 @@ def ideas():
     for m in (5, 7, 10):
         add("O5", f"2倍前: −30%・189日の代わりに最高値−{m}×ATR(42)（2倍か売りまで持つ）", exit_fn=atr_act(m), stop=None, T=10 ** 6)
         add("O5", f"2倍前と恩株: 最高値−{m}×ATR(42)（−30%・189日の代わり）", exit_fn=atr_act(m), onk_fn=atr_onk(m), stop=None, T=10 ** 6)
+    # 前回の優先7 上がり方で合図を分ける（台帳 B・C・D で「静かな月」の向きがそろった。tools/onkabu_rise_check.py）
+    q_ = lambda s, d, key: F(s)[key][F(s)["_pos"][d]]
+    for th in (0.7, 0.8, 0.9):
+        add("P7", f"静かな月（21日の値動き÷126日の値動きが{th}未満）の合図だけ" if th == 0.8 else f"（近い値）静かな月 {th}未満の合図だけ",
+            filt_fn=lambda s, d, th=th: q_(s, d, "quiet") < th)
+    add("P7", "静かな月の合図を先に（同じ日の候補の順番）", order_fn=lambda s, d: (not (q_(s, d, "quiet") < 0.8), -F(s)["r126"][F(s)["_pos"][d]]))
+    add("P7", "直近21日の最大の1日の上げが+10%以上の合図を見送る（MAX）", filt_fn=lambda s, d: not (q_(s, d, "max21") >= 0.10))
+    add("P7", "直近90日に1日+15%以上の日がある合図を見送る", filt_fn=lambda s, d: not q_(s, d, "big15"))
+    for m in (8, 9, 11, 12):   # 2026-12-09: −10×ATR が年率3期間・最大下落率4期間で良かったので、近い値を確かめる
+        add("O5", f"（近い値）2倍前: −30%・189日の代わりに最高値−{m}×ATR(42)（2倍か売りまで持つ）", exit_fn=atr_act(m), stop=None, T=10 ** 6)
 
     # O6 局面で幅を変える恩株のトレーリング（SPYの10週線＝50日線が上向きか）
     def regime_trail(dn):
@@ -957,8 +983,17 @@ def ideas():
     return out
 
 
+def _daily(r):
+    cv = r["curve"]
+    return [cv[k] / cv[k - 1] - 1 for k in range(1, len(cv))]
+
+
 def cmd_run(a):
     base = run4()
+    eqd = {}
+    if a.eq:
+        b2 = run1(bs.CONDS[2], None, want_curve=True)
+        eqd["今のルール"] = _daily(b2)
     only = set(a.only.split(",")) if a.only else None
     rows = []
     t0 = time.time()
@@ -975,6 +1010,8 @@ def cmd_run(a):
         rows.append((code, name, res, None))
         nc, nm = nt.better(res, base)
         print(f"{code} {name}: {nt.cells(res)} 年率{nc}/4 最大下落率{nm}/4", file=sys.stderr)
+        if a.eq:   # 2026-12-09: 試した回数で割り引くDSR（tools/dsr_check.py）のために、2015年〜NVDAを除く期間の日々の上昇率を書き出す
+            eqd[f"{code} {name}"] = _daily(run1(bs.CONDS[2], kw, want_curve=True))
     L = [f"# 恩株ツール: 株ブログ・投資記事の案の検証（{dt.date.today()}、{len(rows)}通り、{time.time() - t0:.0f}秒）", "",
          "今のルール: " + nt.cells(base), ""]
     h = nt.head()
@@ -990,6 +1027,8 @@ def cmd_run(a):
     print(txt)
     if a.out:
         open(a.out, "w").write(txt + "\n")
+    if a.eq:
+        json.dump({"days": b2["days"][1:], "forms": eqd, "ref": "今のルール"}, open(a.eq, "w"), ensure_ascii=False)
     json.dump([(c, n, [(r["cagr"], r["mdd"]) for r in res] if res else None) for c, n, res, e in rows] +
               [("base", "今のルール", [(r["cagr"], r["mdd"]) for r in base])],
               open(os.path.join(CACHE, "results", f"onkabu_ideas_{dt.date.today()}.json"), "w"), ensure_ascii=False)
@@ -1231,6 +1270,7 @@ def main():
     ap.add_argument("--neighbors", help="near: (c) 近い値に使う案の名前（; 区切り）")
     ap.add_argument("--only")
     ap.add_argument("--out")
+    ap.add_argument("--eq", help="run: 2015年〜NVDAを除く期間の形ごとの日々の上昇率を書き出す json（dsr_check.py 用）")
     a = ap.parse_args()
     setup()
     {"base": cmd_base, "run": cmd_run, "near": cmd_near, "check": cmd_check}[a.cmd](a)

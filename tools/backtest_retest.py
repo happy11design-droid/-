@@ -1514,6 +1514,10 @@ def main():
         base += [{**t, "x": "out"} for t in outs_]
         print(f"テーマの外: 対象の日 {len(elig_)}日・1日平均 {sum(len(v) for v in elig_.values()) / max(1, len(elig_)):.1f}銘柄、売買 "
               + "、".join(f"{r_} {sum(1 for t in outs_ if t['rule'] == r_)}" for r_ in "BCMV"), file=sys.stderr)
+    NID_ = {x for x in os.environ.get("OPT_NIDEAS", "").split(",") if x}   # 2026-12-09 ユーザーの指示「検証できてない案件は全て検証して」: N5・N48・N51 の新しい合図（tools/opt2_nideas.py）
+    if NID_ - {"1"}:
+        import opt2_nideas as _nx0
+        base += _nx0.main_signals(NID_, data, ctx, G, from_gen, STOP, a.cache, locals().get("ok_out"))
     if os.environ.get("OPT_RESV") == "1":   # 予約（パターンB）の約定（2026-10-25 ユーザーの指示。opt の形 resv のときだけ使う）
         base += resv_trades(data, members, ctx, end, idx, b3_exit, rec)
     XTRA = {x for x in os.environ.get("OPT_EXTRA", "").split(",") if x}   # 見送った候補の確かめ直し（2026-10-17）で足す買いの合図。opt の形で rules に入れたときだけ使う
@@ -1648,6 +1652,8 @@ def main():
             pend = None
             path[d] = k + sh * c[j]
             if j + 1 >= i1:
+                continue
+            if t.get("quiet") and t["quiet"][0] <= j < t["quiet"][1]:   # 2026-12-09（tools/opt2_nideas.py の N1・N9）: この間は損切り以外で売らない
                 continue
             if trend and full_dc and safe(xs.dark_cloud, s, j):
                 if dc_half and not half_done:
@@ -4796,8 +4802,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         return None
 
     def stock_trades(stop, rel8=False, xsell=None, close_stop=False, hotwait=False, c10=False, kx=None, tstop=None, pstop=None, m30=False, lim2=False, hadd=None, gem=None, stg=None, rr=None,
-                     bmid=False, c20=False, delay=None):
-        key_ = (stop, rel8, xsell, close_stop, hotwait, c10, kx, tstop, pstop, m30, lim2, hadd, gem, stg, rr, bmid, c20, delay)
+                     bmid=False, c20=False, delay=None, nx=None):
+        key_ = (stop, rel8, xsell, close_stop, hotwait, c10, kx, tstop, pstop, m30, lim2, hadd, gem, stg, rr, bmid, c20, delay, nx)
         if key_ in cache_tr:
             return cache_tr[key_]
         out = []
@@ -4805,6 +4811,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         for b in base:
             s = data[b["sym"]]
             g_ = None
+            sd0_ = s["date"][b["i0"] - 1]   # 2026-12-09: もとの合図の日（遅らせて買う形でも変わらない）
             if bmid and b["rule"] == "B":   # 押し目の利益確定を中央線に（mid_exit）
                 x_ = mid_exit(b, s)
                 if not x_:
@@ -4915,6 +4922,13 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         break
             if tstop and b["rule"] in tstop[1] and b["i0"] + tstop[0] < b["i1"]:   # 買った日を1日目として tstop[0] 日目の引けで判定し、翌日の寄り付きで売る（backtest_early_exit.py）
                 b = {**b, "i1": b["i0"] + tstop[0], "xp": s["o"][b["i0"] + tstop[0]]}
+            pc_ = None
+            if nx or b["rule"] in ("EP", "SB"):   # 2026-12-09: 株ブログ・投資記事の案の売りの形（tools/opt2_nideas.py）
+                import opt2_nideas as _nx1
+                r_ = _nx1.exit_hook(nx, b, s)
+                if r_ is None:
+                    continue
+                b, pc_ = r_
             floor = b["px"] * (1 - stop)
             if close_stop and b["rule"] != "B":   # 押し目以外は引け値で損切り価格以下なら翌日の寄り付きで売る（2026-10-16 の計算し直しで上回った形）
                 for j in range(b["i0"], b["i1"]):
@@ -4953,8 +4967,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             XF = {"macd": _xsig.macd_div, "rsi": _xsig.rsi_div, "island": _xsig.island_top, "crows": _xsig.three_crows, "gap2": _xsig.gap_two_black,
                   "evening": _xsig.evening_star, "bear": _rb.big_bear, "macddc": _rb.macd_dc, "mfi": mfi_div, "obv": obv_div, "chikou": chikou_down,
                   "c3": xc.c3, "c2": xc.c2}
-            br_ = b["rule"] not in ("G", "U", "K", "L")   # 足した合図のうち、元の計算で出来高2倍の大陰線の売りがなかったもの
-            if xsell:
+            br_ = b["rule"] not in ("G", "U", "K", "L", "EP", "SB")   # 足した合図のうち、元の計算で出来高2倍の大陰線の売りがなかったもの
+            if pc_ is not None:
+                p = pc_
+            elif xsell:
                 nms_, rr_ = (xsell, ("M", "V")) if isinstance(xsell, str) else xsell
                 nms_ = (nms_,) if isinstance(nms_, str) else nms_
                 p = sim(b, half=xc.c1, extra=tuple(XF[n_] for n_ in nms_), extra_rules=rr_, bear_rev=br_)
@@ -4973,10 +4989,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         break
                 fd = s["date"][fj] if fj is not None else None
                 p = {d: (0.5 * v + (0.5 * v * b["px"] / fpx if fd is not None and d >= fd else 0.5)) for d, v in p.items()}
-            sd = days[di[s["date"][b["i0"]]] - 1] if di.get(s["date"][b["i0"]]) else s["date"][b["i0"]]
+            sd = b.get("sd") or (days[di[s["date"][b["i0"]]] - 1] if di.get(s["date"][b["i0"]]) else s["date"][b["i0"]])
             out.append({"sym": b["sym"], "in": s["date"][b["i0"]], "out": max(p), "path": p, "rule": b["rule"], "ret": p[max(p)] - 1,
                         "s50": s50(b), "rs": s["rs"][b["i0"] - 1] or 0, "ai": ind.get(b["sym"]) in AI, "first": streak_first(b),
-                        "s2": sdd60.get(sd, 0.0) <= -0.10, "sd": sd, "x": b.get("x"),
+                        "s2": sdd60.get(sd, 0.0) <= -0.10, "sd": sd, "x": b.get("x"), "sd0": sd0_, "nflag": b.get("nflag"),
                         "stopped": b["xp"] <= b["px"] * (1 - stop) * 1.000001,   # 損切りで終わった（日中の逆指値。窓を開けて下で寄った場合も）
                         "ichi": b["rule"] not in ("M", "V") or (s["ten"][b["i0"] - 1] is not None and s["kij"][b["i0"] - 1] is not None and s["ten"][b["i0"] - 1] > s["kij"][b["i0"] - 1]),
                         "reg": reg60(s, b["i0"] - 1), **ddh(s, b["i0"] - 1)})
@@ -4990,7 +5006,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
     def lev(trs, mode):
         out = []
         for t in trs:
-            if t.get("ghost") or t["sym"] not in HAS or (not t.get("force2x") and (mode == "none" or (mode == "reg" and prev(t["in"]) not in up))) \
+            if t.get("ghost") or t.get("no2x") or t["sym"] not in HAS or (not t.get("force2x") and (mode == "none" or (mode == "reg" and prev(t["in"]) not in up))) \
                     or (not t.get("force2x") and mode.startswith("boost_") and prev(t["in"]) not in up and t["sd"] not in SKIPSET[mode]) \
                     or (mode == "reg_season" and (prev(t["in"]) not in up or int(t["in"][5:7]) in (5, 6, 7, 8, 9, 10))) \
                     or (mode == "reg_sox" and (prev(t["in"]) not in up or prev(t["in"]) not in up_sox)) \
@@ -5663,6 +5679,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         V1[f"底を待つ: {lab_}"] = {"skip": ("wait_" + k_, "theme")}
         V1[f"底の後40日は2倍ETF: {lab_}"] = {"etf": "boost_" + k_}
         V1[f"底でSOXXを1枠: {lab_}"] = {"idx": (k_, "ma50", 120, True)}
+    if os.environ.get("OPT_NIDEAS"):   # 2026-12-09 ユーザーの指示「検証できてない案件は全て検証して」: 株ブログ・投資記事の案 N1〜N53（tools/opt2_nideas.py）
+        import opt2_nideas as _NXmod
+        V1.update(_NXmod.setup({**globals(), **locals()}))
     if os.environ.get("OPT_LISTFORMS"):   # 2026-11-12: 全部の形の名前を書き出して終わる（古い・甘い検証のやり直し用）
         json.dump(list(V1), open(os.environ["OPT_LISTFORMS"], "w"), ensure_ascii=False)
         print(f"形の数 {len(V1)}", file=sys.stderr)
@@ -5674,9 +5693,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
     def make(spec):
         sp = {**BASE, **spec}
         trs = [t for t in stock_trades(sp["stop"], sp["rel8"], sp["xsell"], sp["close_stop"], sp["hotwait"], sp["c10"], sp["kx"], sp["tstop"], sp["pstop"], sp["m30"],
-                                       sp["lim2"], sp["hadd"], sp["gem"], sp["stg"], sp["rr"], sp["bmid"], sp["c20"], delay=sp.get("delay"))
+                                       sp["lim2"], sp["hadd"], sp["gem"], sp["stg"], sp["rr"], sp["bmid"], sp["c20"], delay=sp.get("delay"), nx=sp.get("nx"))
                if t["rule"] in sp["rules"] and (not t["x"] or (t["x"] == "c15" and sp["c15"]) or (t["x"] == "out" and sp["outside"])
-                                                 or (t["x"] == "resv" and sp["resv"] and t["rule"] in sp["resv"]))]
+                                                 or (t["x"] == "resv" and sp["resv"] and t["rule"] in sp["resv"]))
+               and (t.get("nflag") == "n5") == bool(sp.get("n5") and t["rule"] == "C")]   # 2026-12-09: N5 の急落の底は N5 の形だけで、今の急落の底の代わりに使う
         if sp["vixrev"]:   # 逆張りは市場の恐怖が大きい日だけ買う（2026-10-26、ちょる子氏の Fear & Greed 20未満の代わりにVIX）: 合図の日のVIXの終値が thr 以上の日だけ
             thr_, rr_ = sp["vixrev"]
             trs = [t for t in trs if t["rule"] not in rr_ or (VIXC.get(t["sd"]) or 0) >= thr_]
@@ -5771,7 +5791,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         if sp.get("tightstop"):   # 2026-11-05: 荒れた局面（引き金の日の合図）では損切りを近くする（tightstop=(引き金, 損切りの幅)）
             k_, st_ = sp["tightstop"]
             alt_ = stock_trades(st_, sp["rel8"], sp["xsell"], sp["close_stop"], sp["hotwait"], sp["c10"], sp["kx"], sp["tstop"], sp["pstop"], sp["m30"],
-                                sp["lim2"], sp["hadd"], sp["gem"], sp["stg"], sp["rr"], sp["bmid"], sp["c20"], delay=sp.get("delay"))
+                                sp["lim2"], sp["hadd"], sp["gem"], sp["stg"], sp["rr"], sp["bmid"], sp["c20"], delay=sp.get("delay"), nx=sp.get("nx"))
             am_ = {(t["sym"], t["in"], t["rule"]): t for t in alt_}
             trs = [({**am_[(t["sym"], t["in"], t["rule"])], **{k: t[k] for k in ("x", "ai", "rs", "s50", "first") if k in t}}
                     if t["sd"] in SKIPSET[k_] and (t["sym"], t["in"], t["rule"]) in am_ and t["rule"] in ("B", "C", "M", "V", "W") else t) for t in trs]
@@ -5975,6 +5995,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             k_, who_ = sp["gskip"]
             rr_ = ("B", "C") if who_ == "rev" else ("B", "C", "M", "V", "W")
             trs = [t for t in trs if not (t["rule"] in rr_ and gweak(k_, t["sym"], t["sd"]))]
+        if sp.get("nf"):   # 2026-12-09: 株ブログ・投資記事の案の見送り・買う順番・2倍ETFを使わない印（tools/opt2_nideas.py）
+            trs = _NXmod.filt(sp["nf"], trs, sp)
         trs = [{**t, "prio": PR[sp["prio"]](t)} for t in trs]
         if sp["resv"]:   # 予約（B）の約定は、同じ日の成行（A、寄り付き）の後（毎朝の theme_scan.py の買う順番と同じ）
             trs = [{**t, "prio": (1 if t["x"] == "resv" else 0,) + (t["prio"] if isinstance(t["prio"], tuple) else (t["prio"],))} for t in trs]
@@ -5984,6 +6006,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             else:
                 trs = [{**t, "prio": (1 if t["x"] == "out" else 0,) + (t["prio"] if isinstance(t["prio"], tuple) else (t["prio"],))} for t in trs]
         trs = lev(trs, sp["etf"])
+        if sp.get("npost"):
+            trs = _NXmod.post(sp["npost"], trs, sp)
         if sp.get("buydown"):   # 2026-11-03 ユーザーの指示: 買い下がり。合図で枠の半分を買い、終値が買値から x 以上下げた日の引けで残りの半分を買う（押し目・急落の底）
             x_, rr_ = sp["buydown"]
             out_ = []
@@ -6235,8 +6259,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         w("\n対応: 損の出ている保有＝判定の日の終値が買値より下の保有を翌朝に売る／買値から−8%以下の保有を翌朝に売る（Pの SOX の条件を信用の判定に替えた形）／全部の保有を翌朝に売る／"
           "その日（合図の日）が判定の日なら順張り（ミネルヴィニ・新高値V2）だけ、または全部の新しい買いを止める／判定の日から、HYG/IEI の終値が10日線を上回るまで全部の新しい買いを止める。\n")
     w(f"「判定」は、乱数の組ごとに 2015〜2021年・2022年〜 の両方で「{REF}」を上回ったか。\n")
-    w("| 形 | 組 | 年率 | 含み損込みの最大下落率 | 2015〜2021年 | 2022年〜 | 直近3年 |" + (f" 2026年9月〜（{days[-1][5:].replace('-', '/')}まで） |" if SEP else "") + " 判定 |")
-    w("|---|---|---|---|---|---|---|" + ("---|" if SEP else "") + "---|")
+    SUBMDD_ = os.environ.get("OPT_SUBMDD") == "1"   # 2026-12-09: 2015〜2021年・2022年〜それぞれの最大下落率も書く（年率と最大下落率の両方で判定するため）
+    w("| 形 | 組 | 年率 | 含み損込みの最大下落率 | 2015〜2021年 | 2022年〜 | 直近3年 |" + (f" 2026年9月〜（{days[-1][5:].replace('-', '/')}まで） |" if SEP else "") + " 判定 |"
+      + (" 2015〜2021年 最大下落率 | 2022年〜 最大下落率 |" if SUBMDD_ else ""))
+    w("|---|---|---|---|---|---|---|" + ("---|" if SEP else "") + "---|" + ("---|---|" if SUBMDD_ else ""))
     res = {}
     if os.environ.get("OPT_DUPSTATS") == "1":   # 2026-10-29: 同じ日・同じ銘柄に複数のルールの合図が出た売買の数と、ルールごとの成績
         trs_d, _ = make({"prio": "rs"})
@@ -6263,25 +6289,49 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     if xs:
                         w(f"| {lab}（{cb_}） | {len(ks)} | {rl} | {len(xs)} | {sum(1 for x in xs if x > 0) / len(xs) * 100:.0f}% | {sum(xs) / len(xs) * 100:+.2f}% | {med(xs) * 100:+.2f}% |")
         w("")
+    EQLITE_ = os.environ.get("OPT_EQLITE")   # 2026-12-09: 形ごとに、1組目の乱数30通りの日々の資金の平均の上昇率を書き出す（試した回数で割り引くDSRの計算に使う）
+    eqlite_ = {}
     for nm, spec in forms:
-        trs, sp = make(spec)
+        try:
+            trs, sp = make(spec)
+        except Exception:   # 2026-12-09: 1つの形の作りの誤りで、残りの形の計算を止めない（誤りは書き出して後で直す）
+            import traceback as _tb
+            _tb.print_exc()
+            w(f"| {nm} | エラー（{_tb.format_exc().strip().splitlines()[-1][:120]}） |")
+            continue
         for s0 in (5000, 7300):
-            cg, mm, ii, oo, g3, gs = [], [], [], [], [], []
+            cg, mm, ii, oo, g3, gs, mi, mo = [], [], [], [], [], [], [], []
+            dr_ = []
             sy = (dt.date.fromisoformat(days[-1]) - dt.date.fromisoformat(sep_lo)).days / 365.25
             for q in range(30):
-                g, m = port(trs, s0 + q, days[0], days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"])
+                lg_ = [] if (EQLITE_ and s0 == 5000) else None
+                g, m = port(trs, s0 + q, days[0], days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"], log=lg_)
+                if lg_ is not None:
+                    eqd_ = {x[1]: x[2] for x in lg_ if x[0] == "eq"}
+                    dr_.append([eqd_.get(d) for d in days])
                 cg.append(g); mm.append(m)
-                ii.append(port(trs, s0 + q, days[0], is_hi, sp["slots"], sp["cap"], sp["swap"], sp["abn"])[0])
-                oo.append(port(trs, s0 + q, oos_lo, days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"])[0])
+                r_i = port(trs, s0 + q, days[0], is_hi, sp["slots"], sp["cap"], sp["swap"], sp["abn"])
+                r_o = port(trs, s0 + q, oos_lo, days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"])
+                ii.append(r_i[0]); mi.append(r_i[1])
+                oo.append(r_o[0]); mo.append(r_o[1])
                 g3.append(port(trs, s0 + q, l3, days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"])[0])
                 if SEP:
                     gs.append((1 + port(trs, s0 + q, sep_lo, days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"])[0]) ** sy - 1)
-            res[(nm, s0)] = (med(cg), med(mm), med(ii), med(oo))
+            if dr_:   # 乱数30通りの日々の上昇率の平均
+                avg_ = []
+                for k in range(1, len(days)):
+                    xs_ = [c_[k] / c_[k - 1] - 1 for c_ in dr_ if c_[k] is not None and c_[k - 1]]
+                    avg_.append(sum(xs_) / len(xs_) if xs_ else None)
+                eqlite_[nm] = avg_
+            res[(nm, s0)] = (med(cg), med(mm), med(ii), med(oo), med(mi), med(mo))
             b0 = res.get((REF, s0))
             ok = b0 and nm != REF and med(ii) > b0[2] and med(oo) > b0[3]
             w(f"| {nm} | {'1組目' if s0 == 5000 else '2組目'} | {pct(med(cg))} | {pct(med(mm))} | {pct(med(ii))} | {pct(med(oo))} | {pct(med(g3))} |"
-              + (f" {pct(med(gs))} |" if SEP else "") + f" {'両方の期間で上' if ok else ''} |")
+              + (f" {pct(med(gs))} |" if SEP else "") + f" {'両方の期間で上' if ok else ''} |" + (f" {pct(med(mi))} | {pct(med(mo))} |" if SUBMDD_ else ""))
             print(nm, s0, file=sys.stderr)
+    if EQLITE_:
+        json.dump({"days": days[1:], "forms": eqlite_, "ref": REF}, open(EQLITE_, "w"), ensure_ascii=False)
+        print("日々の上昇率を書き出し", EQLITE_, file=sys.stderr)
     if os.environ.get("OPT_YEARLY"):   # 年ごと（2026-11-03 直した: 続けて持った資金の、前の年の終わりから1年の増減。乱数30通りの中央値）
         # 以前は「その年の初めに空の枠から始めた1年」で、年末をまたぐ売買を数えていなかった（port は lo〜hi に買って売った売買だけを使う）。
         # そのため長く持つ売買の多い年（2024・2025年など）が大きくずれ、年ごとの数字をつなげても年率と合わなかった（ユーザーの指摘 2026-11-03）
@@ -6306,7 +6356,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     prev_ = e_
             w(f"| {nm} | " + " | ".join(pct(med(per_[y])) if per_[y] else "—" for y in years) + " |")
             print("年ごと", nm, file=sys.stderr)
-    good = [nm for nm, _ in forms if nm not in (REF, "今のルール（傾きの小さい順）") and all(res[(nm, s)][2] > res[(REF, s)][2] and res[(nm, s)][3] > res[(REF, s)][3] for s in (5000, 7300))]
+    good = [nm for nm, _ in forms if nm not in (REF, "今のルール（傾きの小さい順）") and (nm, 5000) in res and all(res[(nm, s)][2] > res[(REF, s)][2] and res[(nm, s)][3] > res[(REF, s)][3] for s in (5000, 7300))]
     w(f"\n2組とも、2015〜2021年・2022年〜の両方で「{REF}」を上回った形: " + ("、".join(good) or "なし") + "\n")
     w("- この結果はルールの条件どおりに機械的に計算したもので、Claudeによる個別銘柄の売買判断ではない。")
     open(OUTDIR + f"直した数え方で年率を上げる形を探す_{part}" + os.environ.get("OUT_SUFFIX", "") + ".md", "w", encoding="utf-8").write("\n".join(L) + "\n")

@@ -94,7 +94,9 @@ def run1(cond, size_fn=None, onk_exit=None, drop=(), want_curve=False, onk_side=
         def fn2(s, d):
             calls.append((s, d, 1.0))
             return 1.0
-    r = sim.simulate(fs, days, sbd, cash_px=G["qqq"], seed=0, collect=True, qtax=True, size_fn=fn2, onk_exit=onk_exit, onk_side=onk_side, **(kw or {}), **lt.CFG)
+    kw2 = dict(kw or {})   # 2026-12-09: 案が今のルールの設定（stop・T など）を変えるときは、案の値を使う
+    cfg = {**lt.CFG, **{k: kw2.pop(k) for k in list(kw2) if k in lt.CFG}}
+    r = sim.simulate(fs, days, sbd, cash_px=G["qqq"], seed=0, collect=True, qtax=True, size_fn=fn2, onk_exit=onk_exit, onk_side=onk_side, **kw2, **cfg)
     c, m = sim.metrics(r["curve"], days)
     out = {"cagr": c, "mdd": m, "log": r["log"], "calls": calls, "n_red": sum(1 for x in calls if x[2] < 1.0)}
     if want_curve:
