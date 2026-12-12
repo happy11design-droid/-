@@ -3686,7 +3686,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         return
     TAXON, TAX_R, QFEE = os.environ.get("OPT_TAX") == "1", 0.20315, 0.00132
     IDLE = {}   # 待っている現金を置く指数ETF: (前の日の引け→寄り付きの倍率, 寄り付き→引けの倍率)
-    for sym_ in ("QQQ", "SPY"):
+    for sym_ in ("QQQ", "SPY", "BTAL"):   # BTAL（反ベータ: 低ベータ株を買い・高ベータ株を売る）は 2026-12-12 に足した（2011-09〜）
         g_ = _lp2(cache, sym_)
         if g_:
             o_, c_ = dict(zip(g_["date"], g_["o"])), dict(zip(g_["date"], g_["c"]))
@@ -4122,6 +4122,16 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 m50, m200, m50p = ma(k, 50), ma(k, 200), ma(k - 20, 50)
                 return c_[k] > m50 > m200 and m50 >= m50p * 1.02 and (adx_[k] is None or adx_[k] >= 20)
             busy = -1
+            if kind == "AV":   # アンカードVWAP（典型価格×出来高の累計 ÷ 出来高の累計）を作るための累計
+                h_a, l_a, v_a = S_["h"], S_["l"], S_.get("v") or [0] * n_
+                ctv_, cvv_ = [0.0], [0.0]
+                for i in range(n_):
+                    vv_ = v_a[i] or 0
+                    ctv_.append(ctv_[-1] + ((h_a[i] or 0) + (l_a[i] or 0) + (c_[i] or 0)) / 3 * vv_)
+                    cvv_.append(cvv_[-1] + vv_)
+                avw = lambda a, k: (ctv_[k + 1] - ctv_[a]) / (cvv_[k + 1] - cvv_[a]) if cvv_[k + 1] - cvv_[a] > 0 else None
+                rs_a = S_.get("rs") or [None] * n_
+            anc_ = None
             for k in range(221, n_ - 1):
                 if k <= busy:
                     continue
@@ -4131,6 +4141,19 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     continue
                 if kind == "J":
                     hit = up_(k) and not up_(k - 1)
+                elif kind == "AV":
+                    # 2026-12-12 ユーザーの指示「全て検証してみて」（案4）: マーティン・ルック（全米投資選手権）の押し目の買い方を、日足で決めた形。
+                    # 上昇トレンドの強い銘柄（終値＞50日線＞200日線・50日線が20取引日前より上・RS≧80・直近20取引日に60日の高値）が、
+                    # 直近20取引日の最高値から5%以上押し、直近60取引日の一番安い日（15取引日以上前）から引いたアンカードVWAPに
+                    # 安値で1%以内まで近づき、終値はその上で引けた日。翌日の寄り付きで買う
+                    m50, m200, m50p = ma(k, 50), ma(k, 200), ma(k - 20, 50)
+                    hit = False
+                    if m50 and m200 and m50p and c_[k] > m50 > m200 and m50 >= m50p and (rs_a[k] or 0) >= 80 \
+                            and max(h_a[k - 19:k + 1]) >= max(h_a[k - 59:k + 1]) and c_[k] <= max(c_[k - 19:k + 1]) * 0.95:
+                        a_ = min(range(k - 59, k + 1), key=lambda j: l_a[j])
+                        av_ = avw(a_, k) if k - a_ >= 15 else None
+                        hit = bool(av_ and l_a[k] <= av_ * 1.01 and c_[k] >= av_)
+                        anc_ = a_
                 elif kind == "Z1":
                     hit = _sxs[kd] is not None and _sxl[kd] < _sxs[kd] and c_[k] > ma(k, 50) > ma(k - 10, 50) and c_[k] >= max(c_[k - 19:k + 1])
                 else:
@@ -4150,7 +4173,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     if i > i0:
                         held_ = i - 1 - i0
                         mm = ma(i - 1, 20 if kind == "Z2" else 50)
-                        if (held_ >= 5 and mm and c_[i - 1] < mm) or i == i0 + 120:
+                        # AV: 終値がアンカードVWAP（買った合図と同じ起点）の3%下を割ったら、翌日の寄り付きで売る（損を小さく抑える、ルックの考え方）
+                        av_brk = kind == "AV" and (lambda x_: x_ is not None and c_[i - 1] < x_ * 0.97)(avw(anc_, i - 1))
+                        if av_brk or (held_ >= 5 and mm and c_[i - 1] < mm) or i == i0 + 120:
                             pv_[dd_] = (1 - COST) * S_["o"][i] / o0 * (1 - COST)
                             out_d = dd_
                             break
@@ -4163,7 +4188,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 if out_d is None:
                     out_d = max(pv_)
                 busy = S_["date"].index(out_d) if out_d in S_["date"][i0:i0 + 125] else k
-                out_.append({"sym": s_, "in": S_["date"][i0], "out": out_d, "path": dict(pv_), "rule": {"J": "J", "Z1": "Z", "Z2": "Z"}[kind], "ret": pv_[out_d] - 1,
+                out_.append({"sym": s_, "in": S_["date"][i0], "out": out_d, "path": dict(pv_), "rule": {"J": "J", "Z1": "Z", "Z2": "Z", "AV": "AV"}[kind], "ret": pv_[out_d] - 1,
                              "s50": 0.0, "rs": (999 if prio_hi else (S_["rs"][k] or 0)), "ai": True if prio_hi else (ind.get(s_) in AI), "first": True, "s2": False,
                              "sd": d, "x": None, "stopped": stp, "ichi": True, "reg": 0.0, "dh20": 0.0, "dh60": 0.0, "dh252": 0.0})
         rr_ = [t["ret"] for t in out_ if t["sd"] >= "2015-01-01"]
@@ -4360,6 +4385,26 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         _qv = [_qm.get(d) for d in days]
         _q50 = [sum(_qv[k - 49:k + 1]) / 50 if k >= 49 and None not in _qv[k - 49:k + 1] else None for k in range(len(days))]
         SKIPSET["qqq50dn"] = {days[k] for k in range(60, len(days)) if _q50[k] and _q50[k - 10] and _qv[k] < _q50[k] < _q50[k - 10]}
+        # 2026-12-12 ユーザーの指示「全て検証してみて」（案3）: オニールのディストリビューション・デー。QQQの終値が前の日より0.2%以上下げ、
+        # 出来高が前の日より多い日。25取引日たつか、その日の終値から5%以上上げたら数えない。数が N 以上の日を distN とする（その日の引けで分かる）。
+        # 2015年〜で dist5 は約半分の日になる（QQQの出来高は日ごとの増減が大きい）ので、厳しい側（7・8）と、ナスダック総合指数で数える distN も作る
+        # dist は QQQ（ETF）の出来高、distI はナスダック総合指数（^IXIC、オニールの元の数え方）の出来高で数える
+        for pre_, src_ in (("dist", _qq), ("distI", bl.load_prices(cache, "^IXIC"))):
+            _cm = dict(zip(src_["date"], src_["c"]))
+            _cv = [_cm.get(d) for d in days]
+            _qvol = dict(zip(src_["date"], src_.get("v") or [0] * len(src_["date"])))
+            _qvv = [_qvol.get(d) or 0 for d in days]
+            _ddset = {k for k in range(1, len(days)) if _cv[k] and _cv[k - 1] and _cv[k] <= _cv[k - 1] * 0.998 and _qvv[k] > _qvv[k - 1] > 0}
+            _dcnt = [0] * len(days)
+            for k in range(len(days)):
+                n_ = 0
+                for j_ in range(max(1, k - 24), k + 1):
+                    if j_ in _ddset and not any(_cv[x] and _cv[x] >= _cv[j_] * 1.05 for x in range(j_ + 1, k + 1)):
+                        n_ += 1
+                _dcnt[k] = n_
+            for n_ in (4, 5, 6, 7, 8):
+                SKIPSET[f"{pre_}{n_}"] = {days[k] for k in range(len(days)) if _dcnt[k] >= n_}
+                print(f"守りの合図 {pre_}{n_}: 2015年〜 {sum(1 for d in SKIPSET[f'{pre_}{n_}'] if d >= '2015-01-01')}日", file=sys.stderr)
         SKIPSET["sox50dn"] = set(_sx50dn)
         # 2026-12-07 ユーザーの指示「1と2を検証して」: 守りを早めに解く条件（その日の引けで分かる値）。守りの合図の日と重ねて（&）使う
         _s50 = [sum(_sv[k - 49:k + 1]) / 50 if k >= 49 and None not in _sv[k - 49:k + 1] else None for k in range(len(days))]
@@ -4379,6 +4424,30 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         else:
             SKIPSET[nm_] = set().union(*[SKIPSET[k_] for k_ in ks_.split("|")])
         print(f"合図の組 {nm_}: 2015年〜 {sum(1 for d in SKIPSET[nm_] if d >= '2015-01-01')}日", file=sys.stderr)
+    # 2026-12-12 ユーザーの指示「全て検証してみて」（案1・案2）: 待っている現金の置き場所を、前の日の引けの状態で QQQ・BTAL・現金に切り替える。
+    # 置き換える日は、売る分と買う分の手数料（片道0.1%ずつ）を引く。choose(前の日) → "QQQ" | "BTAL" | None（現金）
+    def _idle_switch(choose):
+        gap_, intra_, prev_ = {}, {}, None
+        for k in range(1, nD):
+            d, dp = days[k], days[k - 1]
+            cur_ = choose(dp)
+            if cur_ is not None and cur_ not in IDLE:
+                cur_ = None
+            f_ = (1 - COST) ** ((prev_ is not None) + (cur_ is not None)) if cur_ != prev_ else 1.0
+            gap_[d] = (IDLE[cur_][0].get(d, 1.0) if cur_ else 1.0) * f_
+            intra_[d] = IDLE[cur_][1].get(d, 1.0) if cur_ else 1.0
+            prev_ = cur_
+        return gap_, intra_
+    if "BTAL" in IDLE:
+        for nm_ in [x for x in os.environ.get("OPT_IDLEFLAG", "").split(",") if x and x in SKIPSET]:   # 守りの日（合図の名前）だけBTAL
+            fs_ = SKIPSET[nm_]
+            IDLE[f"QQQ_BTAL@{nm_}"] = _idle_switch(lambda dp, fs_=fs_: "BTAL" if dp in fs_ else "QQQ")
+            IDLE[f"CASH_BTAL@{nm_}"] = _idle_switch(lambda dp, fs_=fs_: "BTAL" if dp in fs_ else None)
+        _qq2 = bl.load_prices(cache, "QQQ")
+        _q2c = _qq2["c"]
+        _q200 = {_qq2["date"][i]: _q2c[i] > sum(_q2c[i - 199:i + 1]) / 200 for i in range(199, len(_q2c))}
+        IDLE["QQQ200_BTAL"] = _idle_switch(lambda dp: "QQQ" if _q200.get(dp) else "BTAL")   # 上げ相場（QQQが200日線の上）はQQQ、下げ相場はBTAL
+        print(f"待っている現金のBTAL: {len([1 for d in days if d >= '2015-01-01' and not _q200.get(d)])}日（QQQが200日線の下、2015年〜）", file=sys.stderr)
     if os.environ.get("OPT_DUMPFLAGS"):
         json.dump({k_: sorted(d for d in v_ if isinstance(d, str) and d >= "2014-06-01") for k_, v_ in SKIPSET.items() if isinstance(v_, (set, frozenset))},
                   open(os.environ["OPT_DUMPFLAGS"], "w"))
@@ -4990,7 +5059,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
     def lev(trs, mode):
         out = []
         for t in trs:
-            if t.get("ghost") or t["sym"] not in HAS or (not t.get("force2x") and (mode == "none" or (mode == "reg" and prev(t["in"]) not in up))) \
+            if t.get("ghost") or t["sym"] not in HAS or t.get("no2x") or (not t.get("force2x") and (mode == "none" or (mode == "reg" and prev(t["in"]) not in up))) \
                     or (not t.get("force2x") and mode.startswith("boost_") and prev(t["in"]) not in up and t["sd"] not in SKIPSET[mode]) \
                     or (mode == "reg_season" and (prev(t["in"]) not in up or int(t["in"][5:7]) in (5, 6, 7, 8, 9, 10))) \
                     or (mode == "reg_sox" and (prev(t["in"]) not in up or prev(t["in"]) not in up_sox)) \
@@ -5058,6 +5127,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         pend = []
         for d in dd:
             ghost_n = 0   # 約定しなかった指値の注文（その日だけ枠を使う）
+            ghost_r, new_n = 0, 0   # 2026-12-12: その日の急落の底の指値の注文の数（案A）・その日に新しく買った数（案B）
             if tax_on and d[:4] != yr_:   # 年が変わった: 前の年の確定した利益に税
                 if yr_ is not None and rz_ > 0:
                     cash -= TAX_R * rz_
@@ -5126,9 +5196,17 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     continue
                 if t.get("weak") and sum(1 for h in held if h["t"].get("weak")) >= t["weakcap"]:   # 弱い87銘柄は同時にこの数まで（2026-11-22）
                     continue
+                # 2026-12-12（案A）: そのルール（急落の底）は同時にこの数まで。指値の注文（ghost）も数える
+                if t.get("rcap") and t["rule"] in t["rcap"][0] and \
+                        sum(1 for h in held if h["t"]["rule"] in t["rcap"][0]) + ghost_r >= t["rcap"][1]:
+                    continue
+                if t.get("daycap") and new_n >= t["daycap"]:   # 2026-12-12（案B）: 1日に新しく買うのはこの数まで
+                    continue
                 if t.get("ghost"):
                     if len(held) + ghost_n < slots and not (cap and sum(1 for h in held if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= cap):
                         ghost_n += 1
+                        if t.get("rcap") and t["rule"] in t["rcap"][0]:
+                            ghost_r += 1
                     continue
                 extra_ = gm_ and t.get("good") and len(held) + ghost_n >= slots and sum(1 for h in held if h.get("extra")) < 1
                 if len(held) + ghost_n >= slots and not extra_:
@@ -5151,6 +5229,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 if size <= 0:
                     break
                 cash -= size
+                new_n += 1   # 2026-12-12（案B）: その日に新しく買った数
                 if idle_ and not tax_on:   # 置いていた指数ETFを売る手数料（税を入れるときは引けでまとめて計算する）
                     cash -= min(cash, size * COST)
                 v0 = t["path"].get(d, 1.0)
@@ -5529,6 +5608,19 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         V1[f"守り（{nm_}）の日は保有3銘柄まで"] = {"half_in": nm_, "half_n": 3}   # 2026-12-07: 減らし方の度合い
         V1[f"守り（{nm_}）の日は1銘柄の金額を半分"] = {"half_sz": nm_, "half_szm": 0.5}
         V1[f"守り（{nm_}）の日は1銘柄の金額を4分の3"] = {"half_sz": nm_, "half_szm": 0.75}
+    # 2026-12-12 ユーザーの指示「全て検証してみて」: 11月の下げで利益を出した投資家の手法から考えた案（`11月の下げで利益を出した投資家の手法と改善案_2026-12-12.md`）
+    for nm_ in [x for x in os.environ.get("OPT_IDLEFLAG", "").split(",") if x]:   # 案1: 守りの日だけ待っている現金をBTAL（反ベータ）に
+        V1[f"待っている現金をQQQ、守り（{nm_}）の日はBTALに置く"] = {"idle": f"QQQ_BTAL@{nm_}"}
+        V1[f"待っている現金は現金、守り（{nm_}）の日はBTALに置く"] = {"idle": f"CASH_BTAL@{nm_}"}
+    V1["待っている現金を上げ相場（QQQが200日線の上）はQQQ、下げ相場はBTALに置く"] = {"idle": "QQQ200_BTAL"}   # 案2
+    V1["待っている現金をBTALに置く（いつも）"] = {"idle": "BTAL"}   # 比べる用
+    V1["アンカードVWAPの押し目（ルック）を足す（RSの高い順）"] = {"newsig": ("AV_lo",)}   # 案4（87銘柄は87銘柄、全業種はAI関連の業種の銘柄で合図を探す）
+    V1["アンカードVWAPの押し目（ルック）を一番先に買う"] = {"newsig": ("AV",)}
+    V1["急落の底は同時に1銘柄まで"] = {"rcap": (("C",), 1)}   # 案A
+    V1["急落の底は同時に2銘柄まで"] = {"rcap": (("C",), 2)}
+    V1["急落の底は2倍ETFを使わない"] = {"no2x": ("C",)}
+    V1["1日に新しく買うのは2銘柄まで"] = {"daycap": 2}   # 案B
+    V1["1日に新しく買うのは1銘柄まで"] = {"daycap": 1}
     V1["売り: 逆張りは終値が買値の7%下で売る"] = {"pstop": (0.07, RV_)}
     # 2026-12-04 ユーザーの指示「どちらも検証して」: 下げの最中に持っている株を守る（買ってすぐの下げだけ早めに切る。その後は今の15%）
     V1["早めの損切り①急落の底は買ってから5日以内に終値が買値の8%下なら翌朝売る"] = {"pstop": (0.08, ("C",), 5)}
@@ -5983,6 +6075,13 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 trs = [{**t, "prio": (0 if (t["x"] == "out") == (t["sd"] in WARN) else 1,) + (t["prio"] if isinstance(t["prio"], tuple) else (t["prio"],))} for t in trs]
             else:
                 trs = [{**t, "prio": (1 if t["x"] == "out" else 0,) + (t["prio"] if isinstance(t["prio"], tuple) else (t["prio"],))} for t in trs]
+        # 2026-12-12 ユーザーの指示「全て検証してみて」（案A・案B）
+        if sp.get("no2x"):   # そのルール（急落の底）は2倍ETFを使わず、元の株で買う
+            trs = [{**t, "no2x": True} if t["rule"] in sp["no2x"] else t for t in trs]
+        if sp.get("rcap"):   # そのルール（急落の底）は同時にこの数まで（port で判定）
+            trs = [{**t, "rcap": sp["rcap"]} for t in trs]
+        if sp.get("daycap"):   # 1日に新しく買うのはこの数まで（port で判定。残りの候補は見送る）
+            trs = [{**t, "daycap": sp["daycap"]} for t in trs]
         trs = lev(trs, sp["etf"])
         if sp.get("buydown"):   # 2026-11-03 ユーザーの指示: 買い下がり。合図で枠の半分を買い、終値が買値から x 以上下げた日の引けで残りの半分を買う（押し目・急落の底）
             x_, rr_ = sp["buydown"]
@@ -6061,7 +6160,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         win_, step_, nse_ = int(os.environ.get("OPT_ROLL_WIN", "60")), int(os.environ.get("OPT_ROLL_STEP", "5")), int(os.environ.get("OPT_ROLL_SEEDS", "10"))
         _RF.update(skip=float(os.environ.get("OPT_ROLL_SKIP", "0.25")), order=os.environ.get("OPT_ROLL_ORDER", "1") == "1", cblog=True, open_ok=True)
         k15 = next(k for k, d in enumerate(days) if d >= "2015-01-02")
-        rec_ = {k for k, d in enumerate(days) if "2026-09-15" <= d <= "2026-10-30"}
+        _rr = os.environ.get("OPT_ROLL_REC", "2026-09-15:2026-10-30").split(":")   # 2026-12-12: 今回の分の始める日の範囲を変えられるようにした（11月から始めた場合）
+        rec_ = {k for k, d in enumerate(days) if _rr[0] <= d <= _rr[1]}
         ks_ = sorted(set(range(k15, len(days) - 11, step_)) | rec_)
         out_ = {"days": days, "win": win_, "skip": _RF["skip"], "order": _RF["order"], "forms": {}}
         for nm_, spec_ in forms:
