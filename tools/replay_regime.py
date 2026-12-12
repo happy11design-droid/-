@@ -13,7 +13,7 @@
 どのセッションでも:
   git fetch origin claude/ecstatic-tesla-660dhs && mkdir -p /tmp/rec && git archive FETCH_HEAD テーマ監視 | tar -x -C /tmp/rec
   python3 tools/backtest_cache.py restore
-  python3 tools/replay_regime.py /tmp/rec/テーマ監視 --out /tmp/regime.md [--cache] [--set ai|trim]   # ai: 案ア・案イ、trim: 案エ
+  python3 tools/replay_regime.py /tmp/rec/テーマ監視 --out /tmp/regime.md [--cache] [--set ai|trim|late]   # ai: 案ア・案イ、trim: 案エ、late: 案オ・案カ
 数値の事実だけで、Claudeの売買判断は含まない。
 """
 import argparse
@@ -121,6 +121,34 @@ def forms_trim(fl, st_):
     return F
 
 
+# 2026-12-12 ユーザーの指示「両方検証して」（案オ・案カ）:
+#   案オ 下げが続いたときだけ減らす: 合図が始まった日 s から5取引日後（s+5）も合図が続き、QQQの終値が s の終値より下なら、s+6 の寄り付きで減らす
+#   案カ 減らした後は、合図が終わるまで新しく買わない（減らして空いた枠で、下げの途中にまた買わない）
+LATE_D = [("V60d10e20", "VIXの急上昇か大手4社の決算（V60d10e20）"), ("V60d10e20_sox200dn", "VIXの急上昇か決算＆SOXの200日線")]
+
+
+def late_starts(fl, cal, qc):
+    return {nm: {cal[k + 6] for k in range(1, len(cal) - 6) if cal[k] in fs and cal[k - 1] not in fs and cal[k + 5] in fs and qc[cal[k + 5]] < qc[cal[k]]}
+            for nm, fs in fl.items()}
+
+
+def forms_late(fl, st_, lt_):
+    v = fl["V60d10e20"]
+    F = [("今のルール", {}), ("（参考）VIXの急上昇か大手4社の決算（V60d10e20）: 保有2銘柄まで（減らさない）", {"cap_days": v, "cap_n": 2}),
+         ("（参考・案エ）VIXの急上昇か大手4社の決算（V60d10e20）: 始まった翌朝に2銘柄まで減らす＋保有2銘柄まで", {"cap_days": v, "cap_n": 2, "trim": (st_["V60d10e20"], 2)}),
+         ("（参考・案エ）VIXの急上昇か大手4社の決算（V60d10e20）: 始まった翌朝に1銘柄まで減らす＋保有1銘柄まで", {"cap_days": v, "cap_n": 1, "trim": (st_["V60d10e20"], 1)})]
+    for nm, lab in LATE_D:
+        fs = fl[nm]
+        btal = (lambda fs_: (lambda d: "BTAL" if d in fs_ else None))(fs)
+        for n_ in (1, 2):
+            F.append((f"案オ {lab}: 5取引日続きQQQが下なら{n_}銘柄まで減らす＋保有{n_}銘柄まで", {"cap_days": fs, "cap_n": n_, "trim": (lt_[nm], n_)}))
+        for n_ in (1, 2):
+            F.append((f"案カ {lab}: 始まった翌朝に{n_}銘柄まで減らす＋買わない", {"cap_days": fs, "cap_n": 0, "trim": (st_[nm], n_)}))
+        F.append((f"案カ {lab}: 始まった翌朝に2銘柄まで減らす＋買わない＋現金はBTAL", {"cap_days": fs, "cap_n": 0, "trim": (st_[nm], 2), "idle_fn": btal}))
+        F.append((f"案オ＋案カ {lab}: 5取引日続きQQQが下なら2銘柄まで減らす＋買わない", {"cap_days": fs, "cap_n": 0, "trim": (lt_[nm], 2)}))
+    return F
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dir")
@@ -129,7 +157,8 @@ def main():
     ap.add_argument("--capital", type=float, default=12000)
     ap.add_argument("--out")
     ap.add_argument("--cache", action="store_true")
-    ap.add_argument("--set", default="regime", choices=["regime", "ai", "trim"], help="regime: 合図6つ×守り方6つ / ai: 案ア（重なる合図）・案イ（順張りだけ止める） / trim: 案エ（保有を減らす）")
+    ap.add_argument("--set", default="regime", choices=["regime", "ai", "trim", "late"],
+                    help="regime: 合図6つ×守り方6つ / ai: 案ア（重なる合図）・案イ（順張りだけ止める） / trim: 案エ（保有を減らす） / late: 案オ（下げが続いたら減らす）・案カ（減らして買わない）")
     a = ap.parse_args()
     get = rd.cache_daily if a.cache else rd.cached_or_yahoo
     memo = {}
@@ -143,9 +172,13 @@ def main():
     ri.R3.GET = staticmethod(g)
     rp = ri.R3(allr, a.capital)
     fl, st_ = flags(g, earn)
-    if a.set in ("ai", "trim"):
+    lt_ = {}
+    if a.set in ("ai", "trim", "late"):
         st_ = add_pairs(fl, g("QQQ")["date"])
-        F = forms_ai(fl, st_) if a.set == "ai" else forms_trim(fl, st_)
+        if a.set == "late":
+            q_ = g("QQQ")
+            lt_ = late_starts(fl, q_["date"], dict(zip(q_["date"], q_["c"])))
+        F = forms_ai(fl, st_) if a.set == "ai" else forms_trim(fl, st_) if a.set == "trim" else forms_late(fl, st_, lt_)
     else:
         F = forms(fl, st_)
     cal = rp.spy["date"]
@@ -163,14 +196,16 @@ def main():
     w = L.append
     w(f"# 下げの合図の日だけ守りに切り替える形を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n" if a.set == "regime" else
       f"# 案ア（2つの合図が重なった日だけ守る）・案イ（合図の日は順張りだけ止める）を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n" if a.set == "ai" else
-      f"# 案エ（守りの合図が始まった翌朝に保有を減らす）を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n")
+      f"# 案エ（守りの合図が始まった翌朝に保有を減らす）を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n" if a.set == "trim" else
+      f"# 案オ（下げが続いたときだけ減らす）・案カ（減らした後は合図が終わるまで買わない）を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n")
     w("計算は `tools/replay_ideas.py`（週次レビューの節6と同じ再現、著者の判定は使わない、2倍ETFは案1、片道0.1%）。合図の日だけ守り、ほかの日は今のルールのまま。"
       f"開始日 X ＝ X の朝のレポートから従う。開始日は {main_rows[0][0]}〜{main_rows[-1][0]} の{len(main_rows)}通りと、参考に {a.also}。`tools/replay_regime.py`。\n")
     w("## この期間の合図の日\n")
-    for nm, lab in (DS + [(f"{a_}_{b_}", f"{SHORT[a_]}＆{SHORT[b_]}") for a_, b_ in PAIRS] if a.set == "ai" else TRIM_D if a.set == "trim" else DS):
+    for nm, lab in (DS + [(f"{a_}_{b_}", f"{SHORT[a_]}＆{SHORT[b_]}") for a_, b_ in PAIRS] if a.set == "ai" else TRIM_D if a.set == "trim" else LATE_D if a.set == "late" else DS):
         d_ = sorted(d for d in fl[nm] if d >= "2026-09-15")
         s_ = sorted(d for d in st_[nm] if d >= "2026-09-15")
-        w(f"- {lab}: {len(d_)}取引日" + (f"（{d_[0]}〜{d_[-1]}）" if d_ else "") + (("、減らす日（合図が始まった翌朝）: " if a.set == "trim" else "、全部売る日（合図が始まった翌朝）: ") + "・".join(s_) if s_ else ""))
+        w(f"- {lab}: {len(d_)}取引日" + (f"（{d_[0]}〜{d_[-1]}）" if d_ else "") + (("、減らす日（合図が始まった翌朝）: " if a.set in ("trim", "late") else "、全部売る日（合図が始まった翌朝）: ") + "・".join(s_) if s_ else "")
+          + (("、案オの減らす日（5取引日続きQQQが下）: " + ("・".join(sorted(d for d in lt_[nm] if d >= "2026-09-15")) or "なし")) if a.set == "late" else ""))
     w("\n## 結果\n")
     w(f"| 合図 | 守り方 | {len(main_rows)}通りの平均 | 最も悪い | 最も良い | 今のルールより良い開始日 | 最大下落率の最悪 | {a.also} から（最大下落率） |")
     w("|---|---|---|---|---|---|---|---|")

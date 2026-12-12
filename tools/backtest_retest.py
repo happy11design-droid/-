@@ -4451,11 +4451,21 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         _q200 = {_qq2["date"][i]: _q2c[i] > sum(_q2c[i - 199:i + 1]) / 200 for i in range(199, len(_q2c))}
         IDLE["QQQ200_BTAL"] = _idle_switch(lambda dp: "QQQ" if _q200.get(dp) else "BTAL")   # 上げ相場（QQQが200日線の上）はQQQ、下げ相場はBTAL
         print(f"待っている現金のBTAL: {len([1 for d in days if d >= '2015-01-01' and not _q200.get(d)])}日（QQQが200日線の下、2015年〜）", file=sys.stderr)
+    try:   # 2026-12-12 ユーザーの指示「両方検証して」（案オ）: QQQの終値（下げが続いたかを見る）
+        _qq5 = bl.load_prices(cache, "QQQ")
+        _qc5 = dict(zip(_qq5["date"], _qq5["c"]))
+    except Exception:
+        _qc5 = {}
     for nm_ in [x for x in os.environ.get("OPT_IDLEFLAG", "").split(",") if x and x in SKIPSET]:
         # 守りの合図が始まった日（前の取引日は合図なし）の翌取引日の寄り付きで、持っている株を全部売る（port の sell_on）
         fs_ = SKIPSET[nm_]
         FLAGSELL[nm_] = {days[k + 1] for k in range(1, nD - 1) if days[k] in fs_ and days[k - 1] not in fs_}
         print(f"守りの合図 {nm_}: 始まった回数 2015年〜 {sum(1 for d in FLAGSELL[nm_] if d >= '2015-01-01')}回", file=sys.stderr)
+        # 案オ: 合図が始まった日 s から5取引日後（s+5）も合図が続き、QQQの終値が s の終値より下なら、s+6 の寄り付きで減らす（すぐに戻った下げでは売らない）
+        FLAGSELL[f"{nm_}@続く5"] = {days[k + 6] for k in range(1, nD - 6) if days[k] in fs_ and days[k - 1] not in fs_ and days[k + 5] in fs_
+                                    and _qc5.get(days[k]) and _qc5.get(days[k + 5]) and _qc5[days[k + 5]] < _qc5[days[k]]}
+        print(f"守りの合図 {nm_}: 5取引日後も続きQQQが下だった回数 2015年〜 {sum(1 for d in FLAGSELL[f'{nm_}@続く5'] if d >= '2015-01-01')}回 "
+              + "・".join(sorted(d for d in FLAGSELL[f"{nm_}@続く5"] if d >= "2015-01-01")), file=sys.stderr)
     if os.environ.get("OPT_DUMPFLAGS"):
         json.dump({k_: sorted(d for d in v_ if isinstance(d, str) and d >= "2014-06-01") for k_, v_ in SKIPSET.items() if isinstance(v_, (set, frozenset))},
                   open(os.environ["OPT_DUMPFLAGS"], "w"))
@@ -5637,6 +5647,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         V1[f"守り（{nm_}）が始まった翌朝に保有を2銘柄まで減らす（含み損の大きい順に売る）"] = {"trim": (nm_, 2)}   # 案エ（2026-12-12「検証して」）
         V1[f"守り（{nm_}）が始まった翌朝に保有を3銘柄まで減らす（含み損の大きい順に売る）"] = {"trim": (nm_, 3)}
         V1[f"守り（{nm_}）が始まった翌朝に保有を1銘柄まで減らす（含み損の大きい順に売る）"] = {"trim": (nm_, 1)}
+        for n_ in (1, 2):   # 案オ（2026-12-12「両方検証して」）: 下げが続いたときだけ減らす
+            V1[f"守り（{nm_}）が5取引日続きQQQが始まった日より下なら翌朝に保有を{n_}銘柄まで減らす（含み損の大きい順に売る）"] = {"trim": (f"{nm_}@続く5", n_)}
     V1["待っている現金を上げ相場（QQQが200日線の上）はQQQ、下げ相場はBTALに置く"] = {"idle": "QQQ200_BTAL"}   # 案2
     V1["待っている現金をBTALに置く（いつも）"] = {"idle": "BTAL"}   # 比べる用
     V1["アンカードVWAPの押し目（ルック）を足す（RSの高い順）"] = {"newsig": ("AV_lo",)}   # 案4（87銘柄は87銘柄、全業種はAI関連の業種の銘柄で合図を探す）
