@@ -5105,6 +5105,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         # mg_=(倍率 m, 年の金利 r): 資金×(m−1) まで借りて買える（現金がマイナスになる）。借りた分には毎日 r/252 の金利
         # gm_=(年の金利 r,): 良い合図（t["good"]）は枠が埋まっていても、1つだけ別の枠で借りて買える
         mg_ = next((t["margin"] for t in trs if t.get("margin")), None)
+        trim_ = next((t["trim"] for t in trs if t.get("trim")), None)   # 2026-12-12（案エ）: (減らす日の組, 残す数)
         gm_ = next((t["goodm"] for t in trs if t.get("goodm")), None)
         tax_on = TAXON   # 2026-11-07（OPT_TAX=1）: 確定した損益に年ごとの税（20.315%、その年の中で損益を通算）。待っているQQQの売り買いも税の通算と手数料0.132%に入れる
         rz_, yr_, qb_, qh_ = 0.0, None, 0.0, 0.0
@@ -5153,6 +5154,14 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         if log is not None:
                             log.append((h["t"]["in"], d, "abn", h["t"]["sym"]))
                 pend = []
+            if trim_ and d in trim_[0]:   # 2026-12-12「検証して」（案エ）: 守りの合図が始まった翌朝の寄り付きで、含み損の大きい順に売って保有を trim_[1] 銘柄まで減らす
+                cand_ = sorted([x for x in held if x["t"]["out"] != d and x["t"]["rule"] not in ("S", "R")], key=lambda x: x["v"])
+                for h in cand_[:max(0, len(cand_) - trim_[1])]:
+                    g_ = open_gap(h["t"]["sym"], d)
+                    cash += h["size"] * h["v"] * max(0.0, 1 + h["t"].get("L", 1) * (g_ - 1)) * (1 - COST)
+                    held = [x for x in held if x is not h]
+                    if log is not None:
+                        log.append((h["t"]["in"], d, "abn", h["t"]["sym"]))
             for h in [x for x in held if d in x["t"].get("sell_on", ()) and x["t"]["out"] != d]:   # 特殊な下げが終わった翌日の寄り付き（2026-11-03）
                 g_ = open_gap(h["t"]["sym"], d)
                 cash += h["size"] * h["v"] * max(0.0, 1 + h["t"].get("L", 1) * (g_ - 1)) * (1 - COST)
@@ -5625,6 +5634,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         V1[f"守り（{nm_}）の日は待っている現金をPSQに置く"] = {"idle": f"CASH_PSQ@{nm_}"}
         V1[f"守り（{nm_}）が始まった翌朝に保有を全部売る"] = {"flagsell": nm_}
         V1[f"守り（{nm_}）の日は順張り（ミネルヴィニ・新高値）だけ買わない"] = {"skip": (nm_, "mom")}   # 案イ（2026-12-12「全て検証して」）
+        V1[f"守り（{nm_}）が始まった翌朝に保有を2銘柄まで減らす（含み損の大きい順に売る）"] = {"trim": (nm_, 2)}   # 案エ（2026-12-12「検証して」）
+        V1[f"守り（{nm_}）が始まった翌朝に保有を3銘柄まで減らす（含み損の大きい順に売る）"] = {"trim": (nm_, 3)}
+        V1[f"守り（{nm_}）が始まった翌朝に保有を1銘柄まで減らす（含み損の大きい順に売る）"] = {"trim": (nm_, 1)}
     V1["待っている現金を上げ相場（QQQが200日線の上）はQQQ、下げ相場はBTALに置く"] = {"idle": "QQQ200_BTAL"}   # 案2
     V1["待っている現金をBTALに置く（いつも）"] = {"idle": "BTAL"}   # 比べる用
     V1["アンカードVWAPの押し目（ルック）を足す（RSの高い順）"] = {"newsig": ("AV_lo",)}   # 案4（87銘柄は87銘柄、全業種はAI関連の業種の銘柄で合図を探す）
@@ -5844,6 +5856,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 trs = [t for t in trs if not (t["rule"] in rr_ and stock_dn(t["sym"], t["sd"]))]
             else:
                 trs = [t for t in trs if not (t["rule"] in rr_ and t["sd"] in SKIPSET[k_])]
+        if sp.get("trim"):   # 2026-12-12「検証して」（案エ）: 守りの合図が始まった翌朝に、保有を N 銘柄まで減らす（port の trim_）
+            tr_ = (FLAGSELL.get(sp["trim"][0], set()), sp["trim"][1])
+            trs = [{**t, "trim": tr_} for t in trs]
         if sp.get("flagsell"):   # 2026-12-12: 守りの合図が始まった翌朝に、持っている株を全部売る
             so_ = FLAGSELL.get(sp["flagsell"], set())
             trs = [{**t, "sell_on": set(t.get("sell_on", ())) | so_} for t in trs]

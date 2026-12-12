@@ -41,7 +41,11 @@ def action(rest, d):
     if not rest:
         return None
     a = []
-    a.append("保有2銘柄まで" if "保有2銘柄まで" in rest else "順張りだけ買わない" if "順張り" in rest else "買わない")
+    m_ = re.search(r"保有を(\d)銘柄まで減らす", rest)   # 2026-12-12（案エ）: 合図が始まった翌朝に保有を減らす
+    if m_:
+        a.append(f"始まった翌朝に{m_.group(1)}銘柄まで減らす")
+    m_ = re.search(r"の日は保有(\d)銘柄まで", rest)
+    a.append(f"保有{m_.group(1)}銘柄まで" if m_ else "順張りだけ買わない" if "順張り" in rest else "買わない")
     if "全部売る" in rest:
         a.append("全部売る")
     if "BTAL" in rest:

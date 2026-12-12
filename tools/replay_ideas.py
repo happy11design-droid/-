@@ -65,7 +65,7 @@ class R3(rd.R2):
             return s["o"][s["date"].index(day)] / t["px"]
         return self.ratio(t, day)
 
-    def sim3(self, idle_fn=None, cap_days=None, cap_n=2, use_etf=True, rcap=None, daycap=None, no2x=(), sell_days=None, cap_rules=None):
+    def sim3(self, idle_fn=None, cap_days=None, cap_n=2, use_etf=True, rcap=None, daycap=None, no2x=(), sell_days=None, cap_rules=None, trim=None):
         """idle_fn(前の日) → "QQQ" | "BTAL" | "PSQ" | None。rcap=(ルール名の組, 数)。daycap=1日に新しく買う数。no2x=2倍ETFを使わないルール名。
         cap_n=0 なら cap_days の合図の日は買わない。sell_days: その日の寄り付きで持っている株を全部売る（2026-12-12 臨機応変の確かめ）"""
         SLOTS, GCAP = tr.SLOTS, tr.GCAP
@@ -91,6 +91,12 @@ class R3(rd.R2):
                     cash += p["amt"] * (1 + p["ret"] + 2 * COST) * (1 - COST)
                     pos.remove(p)
                     done.append(p)
+            if trim and di and day in trim[0] and len(pos) > trim[1]:   # 案エ（2026-12-12）: 前の日の引けで含み損の大きい順に、寄り付きで売って trim[1] 銘柄まで減らす
+                for p in sorted(pos, key=lambda p: (self.ratio(p, cal[di - 1]), p["sym"]))[:len(pos) - trim[1]]:
+                    v = self.open_ratio(p, day)
+                    cash += p["amt"] * v * (1 - COST)
+                    done.append({**p, "exit_date": day, "why": "守りで減らした", "ret": v - 1 - 2 * COST})
+                    pos.remove(p)
             if sell_days and day in sell_days and pos:   # 守りの合図が始まった翌朝の寄り付きで全部売る
                 for p in sorted(pos, key=lambda p: p["sym"]):
                     v = self.open_ratio(p, day)
