@@ -5624,6 +5624,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         V1[f"守り（{nm_}）の日は買わない"] = {"skip": (nm_, "all")}
         V1[f"守り（{nm_}）の日は待っている現金をPSQに置く"] = {"idle": f"CASH_PSQ@{nm_}"}
         V1[f"守り（{nm_}）が始まった翌朝に保有を全部売る"] = {"flagsell": nm_}
+        V1[f"守り（{nm_}）の日は順張り（ミネルヴィニ・新高値）だけ買わない"] = {"skip": (nm_, "mom")}   # 案イ（2026-12-12「全て検証して」）
     V1["待っている現金を上げ相場（QQQが200日線の上）はQQQ、下げ相場はBTALに置く"] = {"idle": "QQQ200_BTAL"}   # 案2
     V1["待っている現金をBTALに置く（いつも）"] = {"idle": "BTAL"}   # 比べる用
     V1["アンカードVWAPの押し目（ルック）を足す（RSの高い順）"] = {"newsig": ("AV_lo",)}   # 案4（87銘柄は87銘柄、全業種はAI関連の業種の銘柄で合図を探す）
@@ -5830,7 +5831,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             trs = [{**t, "ai_good": gd_.setdefault(t["sd"], good_(t["sd"]))} for t in trs]
         if sp.get("skip"):   # 2026-11-02: 下げの局面では買わない（合図の日に判定）
             k_, who_ = sp["skip"]
-            rr_ = ("B",) if who_ == "B" else ("B", "C") if who_ == "rev" else ("B", "C", "M", "V", "W")
+            # 2026-12-12 ユーザーの指示「全て検証して」（案イ）: "mom" は順張り（ミネルヴィニ・新高値V2・ワインスタイン）だけ買わない
+            rr_ = ("B",) if who_ == "B" else ("B", "C") if who_ == "rev" else ("M", "V", "W") if who_ == "mom" else ("B", "C", "M", "V", "W")
             if who_ == "theme_rev":   # 2026-11-04: テーマの押し目・急落の底だけ買わない（順張りとテーマの外は買う）
                 trs = [t for t in trs if not (t["sd"] in SKIPSET[k_] and t["rule"] in ("B", "C") and ((t["x"] != "out") if sp["outside"] else t["ai"]))]
             elif who_ == "theme":   # テーマ（87銘柄ならテーマの外以外、全業種ならAI関連の業種）だけ買わない

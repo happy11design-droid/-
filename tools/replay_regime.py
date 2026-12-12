@@ -13,7 +13,7 @@
 どのセッションでも:
   git fetch origin claude/ecstatic-tesla-660dhs && mkdir -p /tmp/rec && git archive FETCH_HEAD テーマ監視 | tar -x -C /tmp/rec
   python3 tools/backtest_cache.py restore
-  python3 tools/replay_regime.py /tmp/rec/テーマ監視 --out /tmp/regime.md [--cache]
+  python3 tools/replay_regime.py /tmp/rec/テーマ監視 --out /tmp/regime.md [--cache] [--set ai]   # ai: 案ア・案イ
 数値の事実だけで、Claudeの売買判断は含まない。
 """
 import argparse
@@ -67,6 +67,43 @@ def forms(fl, st_):
     return F
 
 
+# 2026-12-12 ユーザーの指示「全て検証して」（案ア・案イ）:
+#   案ア 2つの合図が重なった日だけ守る（上げの途中の空振りを減らす）。組は前もって決めた6つ（4つの合図の組み合わせ全部）
+#   案イ 合図の日は順張り（ミネルヴィニ・新高値V2・ワインスタイン）だけ買わない（押し目・急落の底は買う）
+PAIRS = [("V60d10e20", "sox50dn"), ("V60d10e20", "qqq50dn"), ("V60d10e20", "sox200dn"), ("sox50dn", "qqq50dn"), ("sox50dn", "sox200dn"), ("qqq50dn", "sox200dn")]
+SHORT = {"V60d10e20": "VIXの急上昇か決算", "sox50dn": "SOXの50日線", "qqq50dn": "QQQの50日線", "sox200dn": "SOXの200日線", "sox15h": "SOXの−15%", "vix25": "VIX25以上"}
+ACTS_A = [("保有2銘柄まで", "cap2", None, False), ("保有2銘柄まで＋現金はBTAL", "cap2", "BTAL", False), ("買わない＋現金はBTAL", "skip", "BTAL", False),
+          ("買わない＋始まった翌朝に全部売る＋現金はBTAL", "skip", "BTAL", True), ("買わない＋全部売る＋現金はPSQ", "skip", "PSQ", True)]
+MOM = ("ミネルヴィニ", "新高値V2", "ワインスタイン")
+
+
+def add_pairs(fl, cal):
+    for a_, b_ in PAIRS:
+        fl[f"{a_}_{b_}"] = fl[a_] & fl[b_]
+    return {nm: {cal[k + 1] for k in range(1, len(cal) - 1) if cal[k] in fs and cal[k - 1] not in fs} for nm, fs in fl.items()}
+
+
+def forms_ai(fl, st_):
+    F = [("今のルール", {}), ("（参考）VIXの急上昇か大手4社の決算（V60d10e20）: 保有2銘柄まで", {"cap_days": fl["V60d10e20"], "cap_n": 2})]
+    for a_, b_ in PAIRS:
+        nm = f"{a_}_{b_}"
+        fs = fl[nm]
+        for alab, how, idle, sell in ACTS_A:
+            kw = {"cap_days": fs, "cap_n": 2 if how == "cap2" else 0}
+            if idle:
+                kw["idle_fn"] = (lambda fs_, sym_: (lambda d: sym_ if d in fs_ else None))(fs, idle)
+            if sell:
+                kw["sell_days"] = st_[nm]
+            F.append((f"案ア {SHORT[a_]}＆{SHORT[b_]}（{nm}）: {alab}", kw))
+    for nm, lab in DS + [(f"{a_}_{b_}", f"{SHORT[a_]}＆{SHORT[b_]}") for a_, b_ in PAIRS]:
+        fs = fl[nm]
+        F.append((f"案イ {lab}（{nm}）: 順張りだけ買わない", {"cap_days": fs, "cap_n": 0, "cap_rules": MOM}))
+        if "_" not in nm:
+            F.append((f"案イ {lab}（{nm}）: 順張りだけ買わない＋現金はBTAL",
+                      {"cap_days": fs, "cap_n": 0, "cap_rules": MOM, "idle_fn": (lambda fs_: (lambda d: "BTAL" if d in fs_ else None))(fs)}))
+    return F
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dir")
@@ -75,6 +112,7 @@ def main():
     ap.add_argument("--capital", type=float, default=12000)
     ap.add_argument("--out")
     ap.add_argument("--cache", action="store_true")
+    ap.add_argument("--set", default="regime", choices=["regime", "ai"], help="regime: 合図6つ×守り方6つ / ai: 案ア（重なる合図）・案イ（順張りだけ止める）")
     a = ap.parse_args()
     get = rd.cache_daily if a.cache else rd.cached_or_yahoo
     memo = {}
@@ -88,7 +126,11 @@ def main():
     ri.R3.GET = staticmethod(g)
     rp = ri.R3(allr, a.capital)
     fl, st_ = flags(g, earn)
-    F = forms(fl, st_)
+    if a.set == "ai":
+        st_ = add_pairs(fl, g("QQQ")["date"])
+        F = forms_ai(fl, st_)
+    else:
+        F = forms(fl, st_)
     cal = rp.spy["date"]
     starts = [d for d in cal if d >= a.lo]
     rows = []
@@ -102,11 +144,12 @@ def main():
     cap = a.capital
     L = []
     w = L.append
-    w(f"# 下げの合図の日だけ守りに切り替える形を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n")
+    w(f"# 下げの合図の日だけ守りに切り替える形を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n" if a.set == "regime" else
+      f"# 案ア（2つの合図が重なった日だけ守る）・案イ（合図の日は順張りだけ止める）を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n")
     w("計算は `tools/replay_ideas.py`（週次レビューの節6と同じ再現、著者の判定は使わない、2倍ETFは案1、片道0.1%）。合図の日だけ守り、ほかの日は今のルールのまま。"
       f"開始日 X ＝ X の朝のレポートから従う。開始日は {main_rows[0][0]}〜{main_rows[-1][0]} の{len(main_rows)}通りと、参考に {a.also}。`tools/replay_regime.py`。\n")
     w("## この期間の合図の日\n")
-    for nm, lab in DS:
+    for nm, lab in DS + ([(f"{a_}_{b_}", f"{SHORT[a_]}＆{SHORT[b_]}") for a_, b_ in PAIRS] if a.set == "ai" else []):
         d_ = sorted(d for d in fl[nm] if d >= "2026-09-15")
         s_ = sorted(d for d in st_[nm] if d >= "2026-09-15")
         w(f"- {lab}: {len(d_)}取引日" + (f"（{d_[0]}〜{d_[-1]}）" if d_ else "") + (f"、全部売る日（合図が始まった翌朝）: " + "・".join(s_) if s_ else ""))

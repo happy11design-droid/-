@@ -65,7 +65,7 @@ class R3(rd.R2):
             return s["o"][s["date"].index(day)] / t["px"]
         return self.ratio(t, day)
 
-    def sim3(self, idle_fn=None, cap_days=None, cap_n=2, use_etf=True, rcap=None, daycap=None, no2x=(), sell_days=None):
+    def sim3(self, idle_fn=None, cap_days=None, cap_n=2, use_etf=True, rcap=None, daycap=None, no2x=(), sell_days=None, cap_rules=None):
         """idle_fn(前の日) → "QQQ" | "BTAL" | "PSQ" | None。rcap=(ルール名の組, 数)。daycap=1日に新しく買う数。no2x=2倍ETFを使わないルール名。
         cap_n=0 なら cap_days の合図の日は買わない。sell_days: その日の寄り付きで持っている株を全部売る（2026-12-12 臨機応変の確かめ）"""
         SLOTS, GCAP = tr.SLOTS, tr.GCAP
@@ -113,7 +113,8 @@ class R3(rd.R2):
                     g_ = self.ind.get(c["sym"])
                     if g_ and sum(1 for p in pos if self.ind.get(p["sym"]) == g_) >= GCAP:
                         continue
-                    if cap_days and r["trade_date"] in cap_days and len(pos) >= cap_n:
+                    # cap_rules: 守りの日に止めるルールを絞る（例 順張りの ("ミネルヴィニ", "新高値V2", "ワインスタイン")。2026-12-12「全て検証して」案イ）
+                    if cap_days and r["trade_date"] in cap_days and len(pos) >= cap_n and (cap_rules is None or rule in cap_rules):
                         capped.append((r["trade_date"], day, c["sym"], t["rule"], "守りの日"))
                         continue
                     if rcap and t["rule"] in rcap[0] and sum(1 for p in pos if p["rule"] in rcap[0]) >= rcap[1]:

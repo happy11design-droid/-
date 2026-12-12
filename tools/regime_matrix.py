@@ -25,13 +25,23 @@ LAB = {"V60d10e20": "VIXの急上昇か大手4社の決算", "sox50dn": "SOXが�
        "sox200dn": "SOXが200日線の下で50日線も下向き", "sox15h": "SOXが60日の高値から15%以上下", "vix25": "VIXが25以上"}
 
 
+def label(nm):
+    """合図の名前の日本語。重なる合図（a_b）は「a＆b」"""
+    if nm in LAB:
+        return LAB[nm]
+    for a_ in LAB:
+        if nm.startswith(a_ + "_") and nm[len(a_) + 1:] in LAB:
+            return f"{LAB[a_]}＆{LAB[nm[len(a_) + 1:]]}"
+    return nm
+
+
 def action(rest, d):
     """形の名前の今のルールより後ろの部分から、守り方の短い名前を作る"""
     rest = rest.replace(f"（{d}）", "")
     if not rest:
         return None
     a = []
-    a.append("保有2銘柄まで" if "保有2銘柄まで" in rest else "買わない")
+    a.append("保有2銘柄まで" if "保有2銘柄まで" in rest else "順張りだけ買わない" if "順張り" in rest else "買わない")
     if "全部売る" in rest:
         a.append("全部売る")
     if "BTAL" in rest:
@@ -94,11 +104,12 @@ def main():
          "|---|---|---|---|---|---|---|---|---|---|---|"]
     keys = [k for k in A if k in B]
     order = list(LAB)
-    keys.sort(key=lambda k: (-1 if k[0] == "今のルール" else order.index(k[0]) if k[0] in order else 99, k[1]))
+    order += [k[0] for k in keys if k[0] not in order and k[0] != "今のルール"]
+    keys.sort(key=lambda k: (-1 if k[0] == "今のルール" else order.index(k[0]), k[1]))
     for k in keys:
         x, y = A[k], B[k]
         both = "○" if x["better"] and y["better"] else ""
-        d = "今のルール" if k[0] == "今のルール" else f"{LAB.get(k[0], k[0])}（{k[0]}）"
+        d = "今のルール" if k[0] == "今のルール" else f"{label(k[0])}（{k[0]}）"
         L.append(f"| {d} | {k[1]} | {p(x['dn'])}（{x['nd']}/7） | {p(x['up'])}（{x['nu']}/7） | {q(x['yr'])} | {q(x['mdd'])} | "
                  f"{p(y['dn'])}（{y['nd']}/7） | {p(y['up'])}（{y['nu']}/7） | {q(y['yr'])} | {q(y['mdd'])} | {both} |")
     L.append("")
