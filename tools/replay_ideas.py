@@ -53,8 +53,21 @@ def dist_days(q, ns=(4, 5, 6), drop=0.002, life=25, up=0.05):
 
 
 class R3(rd.R2):
-    def sim3(self, idle_fn=None, cap_days=None, cap_n=2, use_etf=True, rcap=None, daycap=None, no2x=()):
-        """idle_fn(前の日) → "QQQ" | "BTAL" | None。rcap=(ルール名の組, 数)。daycap=1日に新しく買う数。no2x=2倍ETFを使わないルール名"""
+    def open_ratio(self, t, day):
+        """保有中の t の、day の寄り付きでの値段の比（買値に対する）。2倍ETFはETFの寄り付き"""
+        if t["etf"]:
+            e = self.etf[t["etf"]]
+            if day in e["date"]:
+                return e["o"][e["date"].index(day)] / t["e_in"]
+            return self.ratio(t, day)
+        s = self.data[t["sym"]]
+        if day in s["date"]:
+            return s["o"][s["date"].index(day)] / t["px"]
+        return self.ratio(t, day)
+
+    def sim3(self, idle_fn=None, cap_days=None, cap_n=2, use_etf=True, rcap=None, daycap=None, no2x=(), sell_days=None):
+        """idle_fn(前の日) → "QQQ" | "BTAL" | "PSQ" | None。rcap=(ルール名の組, 数)。daycap=1日に新しく買う数。no2x=2倍ETFを使わないルール名。
+        cap_n=0 なら cap_days の合図の日は買わない。sell_days: その日の寄り付きで持っている株を全部売る（2026-12-12 臨機応変の確かめ）"""
         SLOTS, GCAP = tr.SLOTS, tr.GCAP
         cal = sorted({d for s in self.data.values() for d in s["date"] if d >= self.recs[0]["trade_date"]})
         rec_by = {r["trade_date"]: r for r in self.recs}
@@ -78,6 +91,12 @@ class R3(rd.R2):
                     cash += p["amt"] * (1 + p["ret"] + 2 * COST) * (1 - COST)
                     pos.remove(p)
                     done.append(p)
+            if sell_days and day in sell_days and pos:   # 守りの合図が始まった翌朝の寄り付きで全部売る
+                for p in sorted(pos, key=lambda p: p["sym"]):
+                    v = self.open_ratio(p, day)
+                    cash += p["amt"] * v * (1 - COST)
+                    done.append({**p, "exit_date": day, "why": "守りで売った", "ret": v - 1 - 2 * COST})
+                pos = []
             prev = cal[di - 1] if di else None
             new_n = 0
             for back in cal[max(0, di - tr.ts.C_LIMIT_DAYS):di]:

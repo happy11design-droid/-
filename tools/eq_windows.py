@@ -17,6 +17,11 @@ import statistics as st
 WIN = [("2015〜16年", "2015-07-20", "2016-02-11"), ("2018年末", "2018-10-01", "2018-12-24"), ("コロナ", "2020-02-19", "2020-03-23"),
        ("2022年", "2022-01-03", "2022-10-13"), ("2024年夏", "2024-07-10", "2024-08-07"), ("2025年春", "2025-02-19", "2025-04-08"),
        ("今回（10/01〜）", "2026-10-01", "2099-12-31")]
+# 2026-12-12 ユーザーの指示「下げているこのタイミングだけで採用しないと意味がない…臨機応変に対応できるように検証して」:
+# 上げの期間（下げの期間の間。どれも後から決めた期間で、成績を分けて見るためだけに使う。合図には使わない）
+UPW = [("2015年前半", "2015-01-02", "2015-07-17"), ("2016〜18年", "2016-02-12", "2018-09-28"), ("2019〜20年2月", "2018-12-26", "2020-02-18"),
+       ("2020〜21年", "2020-03-24", "2021-12-31"), ("2022年10月〜24年7月", "2022-10-14", "2024-07-09"), ("2024年8月〜25年2月", "2024-08-08", "2025-02-18"),
+       ("2025年4月〜26年9月", "2025-04-09", "2026-09-30")]
 
 
 def stats(days, path, lo, hi):
@@ -68,6 +73,7 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--label", default="")
     ap.add_argument("--strip", default="", help="形の名前の先頭から省く文字（表を短くする）")
+    ap.add_argument("--updown", action="store_true", help="下げの期間と上げの期間を分けて、今のルールとの差を出す")
     a = ap.parse_args()
     D = json.load(open(a.eq))
     forms = [k for k in D if not k.startswith("_")]
@@ -76,7 +82,7 @@ def main():
         o = D[nm]
         days = o["days"]
         r = {}
-        for lab, lo, hi in WIN:
+        for lab, lo, hi in WIN + UPW:
             xs = [stats(days, p, lo, hi) for p in o["eq"]]
             xs = [x for x in xs if x[0] is not None]
             r[lab] = (st.median(x[0] for x in xs), st.median(x[1] for x in xs)) if xs else (None, None)
@@ -104,6 +110,32 @@ def main():
         w(f"| {short(nm)} | " + " | ".join(cells) + f" | {pct(r['live'][0])}（{pct(r['live'][1], False)}） | {pct(r['2015年〜'][0], False)} | "
           f"{pct(r['2015年〜'][1], False)} | {better}/6 |")
     w("")
+    if a.updown:
+        import math
+        ulabs = [x[0] for x in UPW]
+        lg = lambda x: math.log(1 + x)
+        w("### 下げの期間と上げの期間に分けた、今のルールとの差（期間ごとの損益の差。合計は対数でつないだ増減の比）\n")
+        w("下げの期間 = 上の6つの似た下げ＋今回（10/01〜）。上げの期間 = その間の7つ（" + "・".join(f"{l} {lo}〜{hi}" for l, lo, hi in UPW) + "）。\n")
+        w("| 形 | 下げの期間の差（7つの合計） | 下げで今のルールより良い数 | 上げの期間の差（7つの合計） | 上げで今のルール以上の数 | 差し引き | 2015年〜の年率 | 最大下落率 |")
+        w("|---|---|---|---|---|---|---|---|")
+        out_rows = []
+        for nm in forms:
+            r = res[nm]
+            dn = sum(lg(r[l][0]) - lg(ref[l][0]) for l in labs if r[l][0] is not None and ref[l][0] is not None)
+            up = sum(lg(r[l][0]) - lg(ref[l][0]) for l in ulabs if r[l][0] is not None and ref[l][0] is not None)
+            nd = sum(1 for l in labs if r[l][0] is not None and r[l][0] > ref[l][0] + 1e-9)
+            nu = sum(1 for l in ulabs if r[l][0] is not None and r[l][0] >= ref[l][0] - 1e-9)
+            out_rows.append((dn + up, nm, dn, nd, up, nu, r))
+        for tot, nm, dn, nd, up, nu, r in sorted(out_rows, key=lambda x: -x[0]):
+            w(f"| {short(nm)} | {(math.exp(dn) - 1) * 100:+.1f}% | {nd}/{len(labs)} | {(math.exp(up) - 1) * 100:+.1f}% | {nu}/{len(ulabs)} | "
+              f"{(math.exp(tot) - 1) * 100:+.1f}% | {pct(r['2015年〜'][0], False)} | {pct(r['2015年〜'][1], False)} |")
+        w("")
+        w("#### 上げの期間ごとの損益（括弧は期間の中の最大下落率）\n")
+        w("| 形 | " + " | ".join(ulabs) + " |")
+        w("|---|" + "---|" * len(ulabs))
+        for nm in forms:
+            w(f"| {short(nm)} | " + " | ".join(f"{pct(res[nm][l][0])}（{pct(res[nm][l][1], False)}）" for l in ulabs) + " |")
+        w("")
     w("- 今のルールの行と比べる。数値の事実だけで、Claudeによる個別銘柄の売買判断ではない。")
     text = "\n".join(L) + "\n"
     if a.out:

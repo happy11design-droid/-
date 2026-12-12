@@ -3686,7 +3686,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         return
     TAXON, TAX_R, QFEE = os.environ.get("OPT_TAX") == "1", 0.20315, 0.00132
     IDLE = {}   # 待っている現金を置く指数ETF: (前の日の引け→寄り付きの倍率, 寄り付き→引けの倍率)
-    for sym_ in ("QQQ", "SPY", "BTAL"):   # BTAL（反ベータ: 低ベータ株を買い・高ベータ株を売る）は 2026-12-12 に足した（2011-09〜）
+    for sym_ in ("QQQ", "SPY", "BTAL", "PSQ"):   # BTAL（反ベータ: 低ベータ株を買い・高ベータ株を売る）・PSQ（ナスダック100の逆）は 2026-12-12 に足した
         g_ = _lp2(cache, sym_)
         if g_:
             o_, c_ = dict(zip(g_["date"], g_["o"])), dict(zip(g_["date"], g_["c"]))
@@ -4426,6 +4426,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         print(f"合図の組 {nm_}: 2015年〜 {sum(1 for d in SKIPSET[nm_] if d >= '2015-01-01')}日", file=sys.stderr)
     # 2026-12-12 ユーザーの指示「全て検証してみて」（案1・案2）: 待っている現金の置き場所を、前の日の引けの状態で QQQ・BTAL・現金に切り替える。
     # 置き換える日は、売る分と買う分の手数料（片道0.1%ずつ）を引く。choose(前の日) → "QQQ" | "BTAL" | None（現金）
+    FLAGSELL = {}
     def _idle_switch(choose):
         gap_, intra_, prev_ = {}, {}, None
         for k in range(1, nD):
@@ -4443,11 +4444,18 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             fs_ = SKIPSET[nm_]
             IDLE[f"QQQ_BTAL@{nm_}"] = _idle_switch(lambda dp, fs_=fs_: "BTAL" if dp in fs_ else "QQQ")
             IDLE[f"CASH_BTAL@{nm_}"] = _idle_switch(lambda dp, fs_=fs_: "BTAL" if dp in fs_ else None)
+            if "PSQ" in IDLE:   # 2026-12-12 ユーザーの指示「臨機応変に対応できるように検証して」: 守りの日だけ待っている現金をPSQ（ナスダック100の逆）
+                IDLE[f"CASH_PSQ@{nm_}"] = _idle_switch(lambda dp, fs_=fs_: "PSQ" if dp in fs_ else None)
         _qq2 = bl.load_prices(cache, "QQQ")
         _q2c = _qq2["c"]
         _q200 = {_qq2["date"][i]: _q2c[i] > sum(_q2c[i - 199:i + 1]) / 200 for i in range(199, len(_q2c))}
         IDLE["QQQ200_BTAL"] = _idle_switch(lambda dp: "QQQ" if _q200.get(dp) else "BTAL")   # 上げ相場（QQQが200日線の上）はQQQ、下げ相場はBTAL
         print(f"待っている現金のBTAL: {len([1 for d in days if d >= '2015-01-01' and not _q200.get(d)])}日（QQQが200日線の下、2015年〜）", file=sys.stderr)
+    for nm_ in [x for x in os.environ.get("OPT_IDLEFLAG", "").split(",") if x and x in SKIPSET]:
+        # 守りの合図が始まった日（前の取引日は合図なし）の翌取引日の寄り付きで、持っている株を全部売る（port の sell_on）
+        fs_ = SKIPSET[nm_]
+        FLAGSELL[nm_] = {days[k + 1] for k in range(1, nD - 1) if days[k] in fs_ and days[k - 1] not in fs_}
+        print(f"守りの合図 {nm_}: 始まった回数 2015年〜 {sum(1 for d in FLAGSELL[nm_] if d >= '2015-01-01')}回", file=sys.stderr)
     if os.environ.get("OPT_DUMPFLAGS"):
         json.dump({k_: sorted(d for d in v_ if isinstance(d, str) and d >= "2014-06-01") for k_, v_ in SKIPSET.items() if isinstance(v_, (set, frozenset))},
                   open(os.environ["OPT_DUMPFLAGS"], "w"))
@@ -5612,6 +5620,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
     for nm_ in [x for x in os.environ.get("OPT_IDLEFLAG", "").split(",") if x]:   # 案1: 守りの日だけ待っている現金をBTAL（反ベータ）に
         V1[f"待っている現金をQQQ、守り（{nm_}）の日はBTALに置く"] = {"idle": f"QQQ_BTAL@{nm_}"}
         V1[f"待っている現金は現金、守り（{nm_}）の日はBTALに置く"] = {"idle": f"CASH_BTAL@{nm_}"}
+    for nm_ in [x for x in os.environ.get("OPT_IDLEFLAG", "").split(",") if x]:   # 2026-12-12「臨機応変に」: 下げの合図の日だけ守る形
+        V1[f"守り（{nm_}）の日は買わない"] = {"skip": (nm_, "all")}
+        V1[f"守り（{nm_}）の日は待っている現金をPSQに置く"] = {"idle": f"CASH_PSQ@{nm_}"}
+        V1[f"守り（{nm_}）が始まった翌朝に保有を全部売る"] = {"flagsell": nm_}
     V1["待っている現金を上げ相場（QQQが200日線の上）はQQQ、下げ相場はBTALに置く"] = {"idle": "QQQ200_BTAL"}   # 案2
     V1["待っている現金をBTALに置く（いつも）"] = {"idle": "BTAL"}   # 比べる用
     V1["アンカードVWAPの押し目（ルック）を足す（RSの高い順）"] = {"newsig": ("AV_lo",)}   # 案4（87銘柄は87銘柄、全業種はAI関連の業種の銘柄で合図を探す）
@@ -5830,6 +5842,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 trs = [t for t in trs if not (t["rule"] in rr_ and stock_dn(t["sym"], t["sd"]))]
             else:
                 trs = [t for t in trs if not (t["rule"] in rr_ and t["sd"] in SKIPSET[k_])]
+        if sp.get("flagsell"):   # 2026-12-12: 守りの合図が始まった翌朝に、持っている株を全部売る
+            so_ = FLAGSELL.get(sp["flagsell"], set())
+            trs = [{**t, "sell_on": set(t.get("sell_on", ())) | so_} for t in trs]
         if sp.get("ldrsell"):   # 2026-11-08: 主導株が崩れた翌日の寄り付きで、持っているテーマ株を売る（port の sell_on）
             so_ = LDRSELL[sp["ldrsell"]]
             trs = [{**t, "sell_on": set(t.get("sell_on", ())) | so_} if ((t["x"] != "out") if sp["outside"] else t["ai"]) else t for t in trs]

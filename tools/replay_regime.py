@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""下げの合図の日だけ守りに切り替える形（臨機応変）を、毎朝の記録の候補で今のルールと並べる
+（2026-12-12 ユーザーの指示「検証の中で年間を通して行っているようですが、下げているこのタイミングだけで採用しないと意味がない。
+上げ相場では普通にあがるのだから。臨機応変に対応できるように検証して欲しい」）。
+
+合図（どれもその日の引けで分かる値。backtest_retest.py の SKIPSET と同じ計算）:
+  V60d10e20 VIXの急上昇か大手4社の決算 / sox50dn SOXが下向きの50日線の下 / qqq50dn QQQが下向きの50日線の下 /
+  sox200dn SOXが200日線の下で50日線も下向き / sox15h SOXが60日の高値から15%以上下 / vix25 VIXが25以上
+守り方（合図の日だけ。ほかの日は今のルールのまま）:
+  保有2銘柄まで＋現金はBTAL / 買わない＋現金はBTAL / 買わない＋始まった翌朝に全部売る＋現金はBTAL /
+  買わない＋現金はPSQ（ナスダック100の逆） / 買わない＋全部売る＋PSQ / 保有2銘柄まで
+計算は tools/replay_ideas.py（週次レビューの節6と同じ再現）。著者の判定は使わない。株価は Yahoo、取れなければバックテストのデータ。
+どのセッションでも:
+  git fetch origin claude/ecstatic-tesla-660dhs && mkdir -p /tmp/rec && git archive FETCH_HEAD テーマ監視 | tar -x -C /tmp/rec
+  python3 tools/backtest_cache.py restore
+  python3 tools/replay_regime.py /tmp/rec/テーマ監視 --out /tmp/regime.md [--cache]
+数値の事実だけで、Claudeの売買判断は含まない。
+"""
+import argparse
+import os
+import statistics as st
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import replay_defense as rd   # noqa: E402
+import replay_ideas as ri     # noqa: E402
+import theme_replay as tr     # noqa: E402
+
+DS = [("V60d10e20", "VIXの急上昇か大手4社の決算（V60d10e20）"), ("sox50dn", "SOXが下向きの50日線の下"), ("qqq50dn", "QQQが下向きの50日線の下"),
+      ("sox200dn", "SOXが200日線の下で50日線も下向き"), ("sox15h", "SOXが60日の高値から15%以上下"), ("vix25", "VIXが25以上")]
+ACTS = [("保有2銘柄まで＋現金はBTAL", "cap2", "BTAL", False), ("買わない＋現金はBTAL", "skip", "BTAL", False),
+        ("買わない＋始まった翌朝に全部売る＋現金はBTAL", "skip", "BTAL", True), ("買わない＋現金はPSQ", "skip", "PSQ", False),
+        ("買わない＋全部売る＋現金はPSQ", "skip", "PSQ", True), ("保有2銘柄まで", "cap2", None, False)]
+
+
+def ma(c, k, n):
+    return sum(c[k - n + 1:k + 1]) / n if k >= n - 1 else None
+
+
+def flags(get, earn):
+    why, *_ = rd.defense_days(get, earn)
+    out = {"V60d10e20": set(why)}
+    sx, qq, vx = get("^SOX"), get("QQQ"), get("^VIX")
+    sc, sd = sx["c"], sx["date"]
+    out["sox50dn"] = {sd[k] for k in range(60, len(sc)) if sc[k] < ma(sc, k, 50) < ma(sc, k - 10, 50)}
+    out["sox200dn"] = {sd[k] for k in range(210, len(sc)) if sc[k] < ma(sc, k, 200) and ma(sc, k, 50) < sum(sc[k - 59:k - 9]) / 50}
+    out["sox15h"] = {sd[k] for k in range(60, len(sc)) if sc[k] / max(sc[k - 59:k + 1]) - 1 <= -0.15}
+    qc, qd = qq["c"], qq["date"]
+    out["qqq50dn"] = {qd[k] for k in range(60, len(qc)) if qc[k] < ma(qc, k, 50) < ma(qc, k - 10, 50)}
+    out["vix25"] = {d for d, c in zip(vx["date"], vx["c"]) if c >= 25}
+    cal = qd
+    starts = {nm: {cal[k + 1] for k in range(1, len(cal) - 1) if cal[k] in fs and cal[k - 1] not in fs} for nm, fs in out.items()}
+    return out, starts
+
+
+def forms(fl, st_):
+    F = [("今のルール", {})]
+    for nm, lab in DS:
+        fs = fl[nm]
+        for alab, how, idle, sell in ACTS:
+            kw = {"cap_days": fs, "cap_n": 2 if how == "cap2" else 0}
+            if idle:
+                kw["idle_fn"] = (lambda fs_, sym_: (lambda d: sym_ if d in fs_ else None))(fs, idle)
+            if sell:
+                kw["sell_days"] = st_[nm]
+            F.append((f"{lab}: {alab}", kw))
+    return F
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("dir")
+    ap.add_argument("--from", dest="lo", default="2026-11-02")
+    ap.add_argument("--also", default="2026-10-02")
+    ap.add_argument("--capital", type=float, default=12000)
+    ap.add_argument("--out")
+    ap.add_argument("--cache", action="store_true")
+    a = ap.parse_args()
+    get = rd.cache_daily if a.cache else rd.cached_or_yahoo
+    memo = {}
+
+    def g(sym, _g=get):
+        if sym not in memo:
+            memo[sym] = _g(sym)
+        return memo[sym]
+    earn, _ = rd.big4_earnings("2026-07-01", fetch=not a.cache)
+    allr = tr.load_records(a.dir)
+    ri.R3.GET = staticmethod(g)
+    rp = ri.R3(allr, a.capital)
+    fl, st_ = flags(g, earn)
+    F = forms(fl, st_)
+    cal = rp.spy["date"]
+    starts = [d for d in cal if d >= a.lo]
+    rows = []
+    for x in [a.also] + starts:
+        sig = cal[cal.index(x) - 1]
+        rp.recs = [r for r in allr if r["trade_date"] >= sig]
+        if rp.recs:
+            rows.append((x, {nm: rp.sim3(**kw) for nm, kw in F}))
+    main_rows = [r for r in rows if r[0] != a.also]
+    also = next((r for r in rows if r[0] == a.also), None)
+    cap = a.capital
+    L = []
+    w = L.append
+    w(f"# 下げの合図の日だけ守りに切り替える形を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n")
+    w("計算は `tools/replay_ideas.py`（週次レビューの節6と同じ再現、著者の判定は使わない、2倍ETFは案1、片道0.1%）。合図の日だけ守り、ほかの日は今のルールのまま。"
+      f"開始日 X ＝ X の朝のレポートから従う。開始日は {main_rows[0][0]}〜{main_rows[-1][0]} の{len(main_rows)}通りと、参考に {a.also}。`tools/replay_regime.py`。\n")
+    w("## この期間の合図の日\n")
+    for nm, lab in DS:
+        d_ = sorted(d for d in fl[nm] if d >= "2026-09-15")
+        s_ = sorted(d for d in st_[nm] if d >= "2026-09-15")
+        w(f"- {lab}: {len(d_)}取引日" + (f"（{d_[0]}〜{d_[-1]}）" if d_ else "") + (f"、全部売る日（合図が始まった翌朝）: " + "・".join(s_) if s_ else ""))
+    w("\n## 結果\n")
+    w(f"| 合図 | 守り方 | {len(main_rows)}通りの平均 | 最も悪い | 最も良い | 今のルールより良い開始日 | 最大下落率の最悪 | {a.also} から（最大下落率） |")
+    w("|---|---|---|---|---|---|---|---|")
+    base = F[0][0]
+    for nm, _ in F:
+        rs = [r[1][nm]["final"] / cap - 1 for r in main_rows]
+        bs = [r[1][base]["final"] / cap - 1 for r in main_rows]
+        md = [r[1][nm]["mdd"] for r in main_rows]
+        lab, _, act = nm.partition(": ")
+        x = also[1][nm] if also else None
+        w(f"| {lab} | {act or '―'} | {st.mean(rs) * 100:+.1f}% | {min(rs) * 100:+.1f}% | {max(rs) * 100:+.1f}% | "
+          f"{sum(1 for p, q in zip(rs, bs) if p > q + 1e-9)}/{len(rs)} | {max(md) * 100:.1f}% | "
+          + (f"{(x['final'] / cap - 1) * 100:+.1f}%（{x['mdd'] * 100:.1f}%）" if x else "—") + " |")
+    w("\n- 数値の事実だけで、Claudeによる個別銘柄の売買判断ではない。")
+    text = "\n".join(L) + "\n"
+    if a.out:
+        open(a.out, "w").write(text)
+    print(text)
+
+
+if __name__ == "__main__":
+    main()
