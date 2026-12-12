@@ -11,6 +11,7 @@
 使い方: python3 tools/eq_windows.py EQDUMP.json --ref 比べる形の名前 [--out FILE] [--label 87銘柄]
 """
 import argparse
+import gzip
 import json
 import statistics as st
 
@@ -75,7 +76,7 @@ def main():
     ap.add_argument("--strip", default="", help="形の名前の先頭から省く文字（表を短くする）")
     ap.add_argument("--updown", action="store_true", help="下げの期間と上げの期間を分けて、今のルールとの差を出す")
     a = ap.parse_args()
-    D = json.load(open(a.eq))
+    D = json.load(gzip.open(a.eq, "rt") if a.eq.endswith(".gz") else open(a.eq))   # results/ の .json.gz もそのまま読む
     forms = [k for k in D if not k.startswith("_")]
     res = {}
     for nm in forms:

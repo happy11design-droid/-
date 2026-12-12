@@ -14,7 +14,7 @@ tools/stat_compare.py は、ブートストラップを87銘柄の今のルー�
      (b) 最大下落率: 選ぶ側の道（選ぶ側のブロックをつないだ道）の最大下落率が一番小さい形 → 確かめる側で今のルール以上の割合
      (c) 両方: 選ぶ側で年率も最大下落率も今のルールより良い形のうち年率の差が一番大きい形 → 確かめる側で両方は良くならなかった割合
      あわせて、--focus の形が確かめる側（全部の分け方の半分の期間）で両方良かった割合
-使い方: tools/stat_by_universe.py --eq87 FILE --eqall FILE --out FILE [--focus 名前の一部] [--reps 3000]
+使い方: tools/stat_by_universe.py --eq87 FILE --eqall FILE --out FILE [--focus 名前の一部（$で始めると名前の末尾）] [--reps 3000]
 数値の事実だけで、Claudeの売買判断は含まない。
 """
 import argparse
@@ -89,7 +89,8 @@ def one(path, focus, reps, L):
     blocks = np.array_split(np.arange(n_), 16)
     cnt = a_bad = b_bad = c_bad = c_have = 0
     f_both = 0
-    fk = next((k for k, n in enumerate(names) if focus and focus in n), None)
+    # --focus が「$」で始まるときは、名前の末尾がその文字の形（同じ文字を含むほかの形と分ける）
+    fk = next((k for k, n in enumerate(names) if focus and (n.endswith(focus[1:]) if focus.startswith("$") else focus in n)), None)
     pick_a, pick_b, pick_c = {}, {}, {}
     for c in itertools.combinations(range(16), 8):
         isx = np.concatenate([blocks[i] for i in c])
