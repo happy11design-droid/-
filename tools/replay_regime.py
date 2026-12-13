@@ -164,6 +164,16 @@ def forms_strong(fl):
             (f"（参考）{lab}: 強い候補だけ買う＋保有2銘柄まで", {"strong": sg, "cap_days": v, "cap_n": 2})]
 
 
+# 2026-12-13 ユーザーの指示「検証して」: 「強い候補だけ＋保有2銘柄まで」のRSの線を80・85・90・95に変えても同じように良くなるか（2015年以降の確かめと同じ形）
+def forms_strongrs(fl):
+    v = fl["V60d10e20"]
+    lab = "VIXの急上昇か大手4社の決算（V60d10e20）"
+    F = [("今のルール", {}), (f"（参考）{lab}: 保有2銘柄まで", {"cap_days": v, "cap_n": 2})]
+    for n_ in (90, 80, 85, 95):
+        F.append((f"{lab}: 強い候補（RS≧{n_}）だけ買う＋保有2銘柄まで", {"strong": (v, n_), "cap_days": v, "cap_n": 2}))
+    return F
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dir")
@@ -172,8 +182,8 @@ def main():
     ap.add_argument("--capital", type=float, default=12000)
     ap.add_argument("--out")
     ap.add_argument("--cache", action="store_true")
-    ap.add_argument("--set", default="regime", choices=["regime", "ai", "trim", "late", "strong"],
-                    help="regime: 合図6つ×守り方6つ / ai: 案ア（重なる合図）・案イ（順張りだけ止める） / trim: 案エ（保有を減らす） / late: 案オ（下げが続いたら減らす）・案カ（減らして買わない） / strong: 案キ（合図の日は強い候補だけ買う）")
+    ap.add_argument("--set", default="regime", choices=["regime", "ai", "trim", "late", "strong", "strongrs"],
+                    help="regime: 合図6つ×守り方6つ / ai: 案ア（重なる合図）・案イ（順張りだけ止める） / trim: 案エ（保有を減らす） / late: 案オ（下げが続いたら減らす）・案カ（減らして買わない） / strong: 案キ（合図の日は強い候補だけ買う） / strongrs: 強い候補だけ＋保有2銘柄までのRSの線80〜95")
     a = ap.parse_args()
     get = rd.cache_daily if a.cache else rd.cached_or_yahoo
     memo = {}
@@ -194,8 +204,8 @@ def main():
             q_ = g("QQQ")
             lt_ = late_starts(fl, q_["date"], dict(zip(q_["date"], q_["c"])))
         F = forms_ai(fl, st_) if a.set == "ai" else forms_trim(fl, st_) if a.set == "trim" else forms_late(fl, st_, lt_)
-    elif a.set == "strong":
-        F = forms_strong(fl)
+    elif a.set in ("strong", "strongrs"):
+        F = forms_strong(fl) if a.set == "strong" else forms_strongrs(fl)
     else:
         F = forms(fl, st_)
     cal = rp.spy["date"]
@@ -215,17 +225,23 @@ def main():
       f"# 案ア（2つの合図が重なった日だけ守る）・案イ（合図の日は順張りだけ止める）を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n" if a.set == "ai" else
       f"# 案エ（守りの合図が始まった翌朝に保有を減らす）を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n" if a.set == "trim" else
       f"# 案キ（守りの合図の日は強い候補だけ買う）を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n" if a.set == "strong" else
+      f"# 強い候補だけ＋保有2銘柄までの、強い候補のRSの線を変えて毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n" if a.set == "strongrs" else
       f"# 案オ（下げが続いたときだけ減らす）・案カ（減らした後は合図が終わるまで買わない）を、毎朝の記録の候補で確かめる（株価は {rp.last} の引けまで）\n")
     w("計算は `tools/replay_ideas.py`（週次レビューの節6と同じ再現、著者の判定は使わない、2倍ETFは案1、片道0.1%）。合図の日だけ守り、ほかの日は今のルールのまま。"
       f"開始日 X ＝ X の朝のレポートから従う。開始日は {main_rows[0][0]}〜{main_rows[-1][0]} の{len(main_rows)}通りと、参考に {a.also}。`tools/replay_regime.py`。\n")
     w("## この期間の合図の日\n")
-    for nm, lab in (DS + [(f"{a_}_{b_}", f"{SHORT[a_]}＆{SHORT[b_]}") for a_, b_ in PAIRS] if a.set == "ai" else TRIM_D if a.set == "trim" else LATE_D if a.set in ("late", "strong") else DS):
-        if a.set == "strong" and nm != "V60d10e20":
+    for nm, lab in (DS + [(f"{a_}_{b_}", f"{SHORT[a_]}＆{SHORT[b_]}") for a_, b_ in PAIRS] if a.set == "ai" else TRIM_D if a.set == "trim" else LATE_D if a.set in ("late", "strong", "strongrs") else DS):
+        if a.set in ("strong", "strongrs") and nm != "V60d10e20":
             continue
         d_ = sorted(d for d in fl[nm] if d >= "2026-09-15")
         s_ = sorted(d for d in st_[nm] if d >= "2026-09-15")
-        w(f"- {lab}: {len(d_)}取引日" + (f"（{d_[0]}〜{d_[-1]}）" if d_ else "") + (("、減らす日（合図が始まった翌朝）: " if a.set in ("trim", "late") else "、全部売る日（合図が始まった翌朝）: ") + "・".join(s_) if s_ and a.set != "strong" else "")
+        w(f"- {lab}: {len(d_)}取引日" + (f"（{d_[0]}〜{d_[-1]}）" if d_ else "") + (("、減らす日（合図が始まった翌朝）: " if a.set in ("trim", "late") else "、全部売る日（合図が始まった翌朝）: ") + "・".join(s_) if s_ and a.set not in ("strong", "strongrs") else "")
           + (("、案オの減らす日（5取引日続きQQQが下）: " + ("・".join(sorted(d for d in lt_[nm] if d >= "2026-09-15")) or "なし")) if a.set == "late" else ""))
+    if a.set == "strongrs":   # 合図の日の候補（パターンA）のうち、RSの線ごとの強い候補の数
+        v = fl["V60d10e20"]
+        L_ = [(r["trade_date"], c) for r in allr if r["trade_date"] in v and r["trade_date"] >= "2026-09-15" for c in rp.sigs(r)]
+        w(f"\n- 合図の日の候補（パターンA、延べ {len(L_)}件）のうち強い候補（150日線が上向きでRSが線以上。テーマの外の候補は条件なしで数える）: "
+          + "、".join(f"RS≧{n_} {sum(1 for d, c in L_ if rp.strong_ok(c, d, n_))}件" for n_ in (80, 85, 90, 95)))
     if a.set == "strong":   # 合図の日の候補（パターンA）と強さの条件
         v = fl["V60d10e20"]
         L_ = [(r["trade_date"], c) for r in allr if r["trade_date"] in v and r["trade_date"] >= "2026-09-15" for c in rp.sigs(r)]
