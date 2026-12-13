@@ -17,6 +17,8 @@
   python3 tools/daytrade_check.py daily-test          # 日足で近似した検証（2015年〜。寄り付きで買い、引けで売る）
   python3 tools/daytrade_check.py fetch-m5            # 直近60日の候補の5分足を取る
   python3 tools/daytrade_check.py m5-test             # 5分足での検証（寄り付き前に買う・取引時間中に勢いのある銘柄へ乗り換える）
+  python3 tools/daytrade_check.py m5-small            # 小さく利確する形（+1〜5%）を5分足で（等分・乗り換え・その日の損の上限）
+  python3 tools/daytrade_check.py daily-small         # 小さく利確する形を2015年〜の日足で（損切りなしは正確、ありは幅）
 
 限界（結果の読み方）:
   - 今も上場している銘柄だけ（上場をやめた低位株は入らない）。低位株は上場廃止が多いので、成績は良く出る向き。
@@ -613,6 +615,292 @@ def cmd_m5_test(a):
         open(a.out, "w", encoding="utf-8").write(txt)
 
 
+# ---------- 小さく利確する形（2026-12-13 ユーザーの指示「小さく利確する形で確かめ直して」） ----------
+# 記事の「欲張らずに総額5〜15ドル程度でもプラスで終える」（元本8万円≒530ドルの約1〜3%）を、+1〜5%で利確する形として確かめる。
+# 約定: 利確の指値・損切りの逆指値は、その値段に届いた5分足でちょうど約定（寄り付き・足の始値がすでに越えていれば始値）。
+#       同じ5分足で両方に届いたときは損切りが先（厳しめ）。どちらにも届かなければ引け（15:55の5分足の終値）で売る（マイルール④）。
+
+SMALL_TP = (0.01, 0.02, 0.03, 0.05)
+SMALL_SL = (None, 0.05, 0.10, 0.20)
+COSTS4 = (0.0, 0.005, 0.01, 0.02)
+
+
+def m5_day_lists(since, m5day=None, top=20):
+    """日ごとの「寄り付き前の値上がり上位」（9:00で+10%以上、9:00までに値段の付いた5分足が6本以上）の一覧"""
+    d5 = os.path.join(M5, m5day) if m5day else sorted(os.path.join(M5, x) for x in os.listdir(M5))[-1]
+    ev, _ = m5_candidates(since)
+    data = {}
+    for fn in os.listdir(d5):
+        try:
+            data[fn[:-8]] = load_m5_days(os.path.join(d5, fn))
+        except Exception:
+            pass
+    prevc = {(e["sym"], d): e["pc"] for d, v in ev.items() for e in v}
+    days = sorted({d for (s, d) in prevc if s in data and d in data[s] and d >= since})
+    tops = {}
+    for d in days:
+        cands = []
+        for s in data:
+            pc = prevc.get((s, d))
+            if pc is None or d not in data[s]:
+                continue
+            bars = data[s][d]
+            reg = [b for b in bars if 570 <= b[0] < 960]
+            at900 = [b for b in bars if 240 <= b[0] <= 535]
+            at925 = [b for b in bars if 240 <= b[0] <= 565]
+            if len(reg) < 30 or len(at900) < 6 or not at925:
+                continue
+            chg = at900[-1][4] / pc - 1
+            if chg < 0.10:
+                continue
+            cands.append({"s": s, "pc": pc, "pre_chg": chg, "p925": at925[-1][4], "reg": reg})
+        tops[d] = sorted(cands, key=lambda c: -c["pre_chg"])[:top]
+    return days, tops
+
+
+def exit_scan(b, bars, tp, sl):
+    """b で買った後の5分足 bars を順に見て、(損益率, 売った足の番号) を返す"""
+    t_up = b * (1 + tp)
+    t_dn = b * (1 - sl) if sl else None
+    for i, x in enumerate(bars):
+        o, h, l = x[1], x[2], x[3]
+        # 足の始値がすでに越えていれば始値で約定（寄り付き前に買った形で、寄り付きが損切りの値段より下に開いた場合など）
+        if t_dn is not None and l <= t_dn:
+            return min(o, t_dn) / b - 1, i
+        if h >= t_up:
+            return max(o, t_up) / b - 1, i
+    return bars[-1][4] / b - 1, len(bars) - 1
+
+
+def small_equal(days, tops, buy, tp, sl, n):
+    """寄り付き前の上位 n 銘柄に資金を等分して買い、1銘柄1回だけ（売ったらその日は終わり）"""
+    tr, daily = [], {}
+    for d in days:
+        rs = []
+        for c in tops[d][:n]:
+            reg = c["reg"]
+            b = c["p925"] if buy == "pre" else reg[0][1]
+            r, _ = exit_scan(b, reg, tp, sl)
+            rs.append(r)
+        if rs:
+            tr += rs
+            daily[d] = rs
+    return tr, daily
+
+
+def small_rotate(days, tops, tp, sl, k, cost, day_stop=0.1125):
+    """記事に近い形: 寄り付き前の上位 k 銘柄を9:25に資金を k 等分して買う。売ったら、その足の終わりに、
+    上位20の中で直前30分の上がり方が一番大きい銘柄（その日に売った銘柄と保有中を除く、30分で+0%より上）に乗り換える。15:30以降は新しく買わない。
+    その日の資金全体（時価）が −11.25%（元本8万円で9,000円）になったら全部売ってその日はやめる（マイルール⑤）。"""
+    tr, daily = [], {}
+    for d in days:
+        cs = tops[d]
+        if not cs:
+            continue
+        # 足の時刻 → 値段 の表（9:30〜15:55）
+        tl = sorted({x[0] for c in cs for x in c["reg"]})
+        px = [{x[0]: x for x in c["reg"]} for c in cs]
+        slots = []   # [銘柄の番号 or None, 買値, その枠の資金]
+        used = set()
+        for j in range(min(k, len(cs))):
+            slots.append([j, cs[j]["p925"], 1.0])
+            used.add(j)
+        while len(slots) < k:
+            slots.append([None, None, 1.0])
+        last = {}
+        stopped = False
+        for ti, t in enumerate(tl):
+            # 保有中の判定
+            for sl_ in slots:
+                j = sl_[0]
+                if j is None or t not in px[j]:
+                    continue
+                x = px[j][t]
+                last[j] = x[4]
+                b = sl_[1]
+                r = None
+                if sl and x[3] <= b * (1 - sl):
+                    r = min(x[1], b * (1 - sl)) / b - 1
+                elif x[2] >= b * (1 + tp):
+                    r = max(x[1], b * (1 + tp)) / b - 1
+                if r is not None:
+                    tr.append(r)
+                    sl_[2] *= 1 + r - cost
+                    sl_[0], sl_[1] = None, None
+            # その日の損の上限（時価）
+            val = 0.0
+            for sl_ in slots:
+                j = sl_[0]
+                if j is None:
+                    val += sl_[2]
+                else:
+                    p = last.get(j, sl_[1])
+                    val += sl_[2] * (1 + p / sl_[1] - 1 - cost)
+            if val / k <= 1 - day_stop:
+                for sl_ in slots:
+                    j = sl_[0]
+                    if j is not None:
+                        r = last.get(j, sl_[1]) / sl_[1] - 1
+                        tr.append(r)
+                        sl_[2] *= 1 + r - cost
+                        sl_[0] = None
+                stopped = True
+                break
+            # 空いた枠を、勢いの一番強い銘柄で埋める
+            if t >= 930:
+                continue
+            free = [sl_ for sl_ in slots if sl_[0] is None]
+            if not free:
+                continue
+            held = {sl_[0] for sl_ in slots if sl_[0] is not None}
+            mom = []
+            for j, c in enumerate(cs):
+                if j in used or j in held or t not in px[j]:
+                    continue
+                prev = [px[j][u] for u in tl[max(0, ti - 6):ti] if u in px[j]]
+                if not prev:
+                    continue
+                m = px[j][t][4] / prev[0][4] - 1
+                if m > 0:
+                    mom.append((m, j))
+            for sl_, (m, j) in zip(free, sorted(mom, reverse=True)):
+                sl_[0], sl_[1] = j, px[j][t][4]
+                used.add(j)
+        if not stopped:
+            for sl_ in slots:
+                j = sl_[0]
+                if j is not None:
+                    r = cs[j]["reg"][-1][4] / sl_[1] - 1
+                    tr.append(r)
+                    sl_[2] *= 1 + r - cost
+        daily[d] = sum(sl_[2] for sl_ in slots) / k - 1
+    return tr, daily
+
+
+def fmt_eq(days, dr):
+    _, mdd, eq = equity_stats(days, dr)
+    return f"{eq - 1:+.0%}", f"{mdd:.0%}"
+
+
+def cmd_m5_small(a):
+    days, tops = m5_day_lists(a.since, a.m5day, 20)
+    out = []
+    P = out.append
+    P(f"# 小さく利確する形（5分足、{days[0]}〜{days[-1]}、{len(days)}取引日）\n")
+    P("寄り付き前の値上がり上位（米東部9:00で前日の終値から+10%以上、9:00までに値段の付いた5分足が6本以上）。"
+      "利確の指値・損切りの逆指値は届いた5分足でちょうど約定（足の始値がすでに越えていれば始値）、同じ足で両方に届いたら損切りが先、どちらにも届かなければ引けで売る。"
+      "費用は1回の売買（往復）ごとに引く。\n")
+    P(f"1日の候補の数: 平均 {st.mean(len(tops[d]) for d in days):.1f}（上位20まで）\n")
+    for n in (20, 10):
+        for buy, blab in (("pre", "寄り付き前の9:25の値段で買う"), ("open", "寄り付き（9:30の始値）で買う")):
+            P(f"\n## 上位{n}に資金を等分、{blab}（1銘柄1回、売ったらその日は終わり）\n")
+            P("| 利確 | 損切り | 件数 | 1回平均 | 中央値 | 勝率 | 利確に届いた割合 | 60日の損益 費用0% | 最大下落率 | 費用0.5% | 費用1% | 費用2% |")
+            P("|---|---|---|---|---|---|---|---|---|---|---|---|")
+            for tp in SMALL_TP:
+                for sl in SMALL_SL:
+                    tr, daily = small_equal(days, tops, buy, tp, sl, n)
+                    cells = []
+                    for cost in COSTS4:
+                        dr = {d: st.mean(r - cost for r in v) for d, v in daily.items()}
+                        cells.append(fmt_eq(days, dr))
+                    hit = sum(1 for r in tr if r >= tp - 1e-9) / len(tr)
+                    P(f"| +{tp:.0%} | {'なし' if not sl else f'−{sl:.0%}'} | {len(tr):,} | {st.mean(tr):+.2%} | {st.median(tr):+.2%} | "
+                      f"{sum(1 for r in tr if r > 0) / len(tr):.0%} | {hit:.0%} | {cells[0][0]} | {cells[0][1]} | {cells[1][0]} | {cells[2][0]} | {cells[3][0]} |")
+    for k in (3, 5):
+        P(f"\n## 記事に近い形: 寄り付き前の上位{k}を9:25に買い、利確・損切りしたら勢いの一番強い銘柄に乗り換える（その日の損が11.25%でやめる）\n")
+        P("乗り換え先は、その日の寄り付き前の上位20の中で、直前30分の上がり方が一番大きい銘柄（その日に売った銘柄と保有中を除く）。15:30以降は新しく買わない。\n")
+        P("| 利確 | 損切り | 売買の回数 | 1日あたり | 1回平均（費用前） | 勝率 | 60日の損益 費用0% | 最大下落率 | 費用0.5% | 最大下落率 | 費用1% | 費用2% |")
+        P("|---|---|---|---|---|---|---|---|---|---|---|---|")
+        for tp in SMALL_TP:
+            for sl in SMALL_SL:
+                cells, base = [], None
+                for cost in COSTS4:
+                    tr, daily = small_rotate(days, tops, tp, sl, k, cost)
+                    if base is None:
+                        base = tr
+                    cells.append(fmt_eq(days, daily))
+                P(f"| +{tp:.0%} | {'なし' if not sl else f'−{sl:.0%}'} | {len(base):,} | {len(base) / len(days):.1f} | {st.mean(base):+.2%} | "
+                  f"{sum(1 for r in base if r > 0) / len(base):.0%} | {cells[0][0]} | {cells[0][1]} | {cells[1][0]} | {cells[1][1]} | {cells[2][0]} | {cells[3][0]} |")
+    txt = "\n".join(out) + "\n"
+    print(txt)
+    if a.out:
+        open(a.out, "w", encoding="utf-8").write(txt)
+
+
+def cmd_daily_small(a):
+    """2015年〜の日足で、寄り付きで買って +1〜5% で利確する形。損切りなしは日足でも順番の問題がなく正確に出る。
+    損切りありは、同じ日に両方届いたときの順番が日足では分からないので、損切りが先（厳しめ）〜利確が先（甘め）の幅で出す。"""
+    since = a.since
+    days = trading_days(since)
+    out = []
+    P = out.append
+    P(f"# 小さく利確する形（日足で近似、{since}〜{days[-1]}、{len(days)}取引日）\n")
+    P("前日の終値（当時の値段）0.1〜15ドル、寄り付きの前日比+10%以上の上位10を、寄り付きで資金を等分して買う。"
+      "利確はその値段にちょうど約定、どちらにも届かなければ引けで売る。今も上場している銘柄だけ（成績は良く出る向き）。\n")
+    ev = gap_events(0.10, 0.1, 15, since)
+    pick = {d: sorted(ev.get(d, []), key=lambda e: -e["gap"])[:10] for d in days}
+
+    def ret(e, tp, sl, tp_first):
+        o, h, l, c = e["o"], e["h"], e["l"], e["c"]
+        up = h >= o * (1 + tp)
+        dn = sl is not None and l <= o * (1 - sl)
+        if up and dn:
+            return tp if tp_first else -sl
+        if dn:
+            return -sl
+        if up:
+            return tp
+        return c / o - 1
+
+    P("| 利確 | 損切り | 件数 | 1回平均（厳しめ〜甘め） | 勝率 | 利確に届いた割合 | 年率 費用0%（厳しめ〜甘め） | 最大下落率 | 年率 費用0.5% | 年率 費用1% |")
+    P("|---|---|---|---|---|---|---|---|---|---|")
+    for tp in SMALL_TP:
+        for sl in SMALL_SL:
+            res = {}
+            for tf in (False, True):
+                xs, dr = [], {}
+                for d in days:
+                    if pick[d]:
+                        rr = [ret(e, tp, sl, tf) for e in pick[d]]
+                        xs += rr
+                        dr[d] = rr
+                res[tf] = (xs, dr)
+            xs0 = res[False][0]
+            hit = sum(1 for e in (e for d in days for e in pick[d]) if e["h"] >= e["o"] * (1 + tp)) / len(xs0)
+
+            def cg(tf, cost):
+                cagr, mdd, _ = equity_stats(days, {d: st.mean(r - cost for r in v) for d, v in res[tf][1].items()})
+                return cagr, mdd
+            c0s, c0t = cg(False, 0), cg(True, 0)
+            c05s, c05t = cg(False, 0.005), cg(True, 0.005)
+            c1s, c1t = cg(False, 0.01), cg(True, 0.01)
+            same = sl is None
+            m = lambda xs: f"{st.mean(xs):+.2%}"
+            rng = lambda s_, t_: (f"{s_:+.1%}" if same else f"{s_:+.1%}〜{t_:+.1%}")
+            P(f"| +{tp:.0%} | {'なし' if not sl else f'−{sl:.0%}'} | {len(xs0):,} | {m(xs0) if same else m(xs0) + '〜' + m(res[True][0])} | "
+              f"{sum(1 for r in xs0 if r > 0) / len(xs0):.0%} | {hit:.0%} | {rng(c0s[0], c0t[0])} | {c0s[1]:.0%} | {rng(c05s[0], c05t[0])} | {rng(c1s[0], c1t[0])} |")
+    # 損切りなしの年ごと
+    P("\n## 損切りなし・+2%で利確の年ごと（費用0%、正確）\n")
+    P("| 年 | 件数 | 1回平均 | 勝率 | 利確に届いた割合 | 届かなかった売買の平均（引けで売った損益） | 資金全体の年間の損益 |")
+    P("|---|---|---|---|---|---|---|")
+    for y in sorted({d[:4] for d in days}):
+        yd = [d for d in days if d[:4] == y]
+        xs, miss, dr = [], [], {}
+        for d in yd:
+            if pick[d]:
+                rr = [ret(e, 0.02, None, False) for e in pick[d]]
+                xs += rr
+                miss += [r for r in rr if r < 0.02 - 1e-9]
+                dr[d] = st.mean(rr)
+        if xs:
+            _, _, eq = equity_stats(yd, dr)
+            P(f"| {y} | {len(xs):,} | {st.mean(xs):+.2%} | {sum(1 for r in xs if r > 0) / len(xs):.0%} | {1 - len(miss) / len(xs):.0%} | {st.mean(miss):+.2%} | {eq - 1:+.0%} |")
+    txt = "\n".join(out) + "\n"
+    print(txt)
+    if a.out:
+        open(a.out, "w", encoding="utf-8").write(txt)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -635,6 +923,15 @@ def main():
     p.add_argument("--top", type=int, default=20)
     p.add_argument("--out")
     p.set_defaults(fn=cmd_m5_test)
+    p = sp.add_parser("m5-small")
+    p.add_argument("--since", default=(dt.date.today() - dt.timedelta(days=84)).isoformat())
+    p.add_argument("--m5day")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_m5_small)
+    p = sp.add_parser("daily-small")
+    p.add_argument("--since", default="2015-01-01")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_daily_small)
     a = ap.parse_args()
     a.fn(a)
 
