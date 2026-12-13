@@ -65,9 +65,11 @@ class R3(rd.R2):
             return s["o"][s["date"].index(day)] / t["px"]
         return self.ratio(t, day)
 
-    def sim3(self, idle_fn=None, cap_days=None, cap_n=2, use_etf=True, rcap=None, daycap=None, no2x=(), sell_days=None, cap_rules=None, trim=None):
+    def sim3(self, idle_fn=None, cap_days=None, cap_n=2, use_etf=True, rcap=None, daycap=None, no2x=(), sell_days=None, cap_rules=None, trim=None, strong=None):
         """idle_fn(前の日) → "QQQ" | "BTAL" | "PSQ" | None。rcap=(ルール名の組, 数)。daycap=1日に新しく買う数。no2x=2倍ETFを使わないルール名。
-        cap_n=0 なら cap_days の合図の日は買わない。sell_days: その日の寄り付きで持っている株を全部売る（2026-12-12 臨機応変の確かめ）"""
+        cap_n=0 なら cap_days の合図の日は買わない。sell_days: その日の寄り付きで持っている株を全部売る（2026-12-12 臨機応変の確かめ）。
+        strong=(合図の日の集合, RSの下限): その合図の日は、87銘柄の候補は強さの条件（strong_ok: 150日線が20取引日前より上でRS≧下限）を満たすものだけ買う
+        （案キ、2026-12-13 ユーザーの指示「検証して」。テーマの外の候補はそのまま）"""
         SLOTS, GCAP = tr.SLOTS, tr.GCAP
         cal = sorted({d for s in self.data.values() for d in s["date"] if d >= self.recs[0]["trade_date"]})
         rec_by = {r["trade_date"]: r for r in self.recs}
@@ -122,6 +124,9 @@ class R3(rd.R2):
                     # cap_rules: 守りの日に止めるルールを絞る（例 順張りの ("ミネルヴィニ", "新高値V2", "ワインスタイン")。2026-12-12「全て検証して」案イ）
                     if cap_days and r["trade_date"] in cap_days and len(pos) >= cap_n and (cap_rules is None or rule in cap_rules):
                         capped.append((r["trade_date"], day, c["sym"], t["rule"], "守りの日"))
+                        continue
+                    if strong and r["trade_date"] in strong[0] and not self.strong_ok(c, r["trade_date"], strong[1]):
+                        skipped.append((r["trade_date"], day, c["sym"], t["rule"], "強さの条件"))
                         continue
                     if rcap and t["rule"] in rcap[0] and sum(1 for p in pos if p["rule"] in rcap[0]) >= rcap[1]:
                         skipped.append((r["trade_date"], day, c["sym"], t["rule"], "急落の底の数"))
