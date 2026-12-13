@@ -19,6 +19,10 @@
   python3 tools/daytrade_check.py m5-test             # 5分足での検証（寄り付き前に買う・取引時間中に勢いのある銘柄へ乗り換える）
   python3 tools/daytrade_check.py m5-small            # 小さく利確する形（+1〜5%）を5分足で（等分・乗り換え・その日の損の上限）
   python3 tools/daytrade_check.py daily-small         # 小さく利確する形を2015年〜の日足で（損切りなしは正確、ありは幅）
+  python3 tools/daytrade_check.py large-daily         # 案1: 窓を開けて上がった大型株（87銘柄・S&P500）を寄り付きで買う（日足、2015年〜）
+  python3 tools/daytrade_check.py large-overlay       # 案1: 今のルールの空き枠でその日のうちに売買した場合の年率・最大下落率
+  python3 tools/daytrade_check.py large-fetch-m5      # 案1: 87銘柄＋今のS&P500の5分足を取る（直近60日）
+  python3 tools/daytrade_check.py large-m5            # 案1: 5分足で（寄り付き前に買う・寄り付きで買う）
 
 限界（結果の読み方）:
   - 今も上場している銘柄だけ（上場をやめた低位株は入らない）。低位株は上場廃止が多いので、成績は良く出る向き。
@@ -901,6 +905,303 @@ def cmd_daily_small(a):
         open(a.out, "w", encoding="utf-8").write(txt)
 
 
+# ---------- 案1: 同じ考え方を新分析ツールの銘柄（大型株）で確かめる（2026-12-13 ユーザーの指示「案1を検証して」） ----------
+# 寄り付き前（＝寄り付きの窓）に大きく上がった 87銘柄・S&P500（その日の構成銘柄）を、当日の寄り付き（または寄り付き前）で買う。
+# 売り方: その日のうちに（引け・+1〜5%で利確・損切り）、または数日持つ（損切りは今のルールと同じ買値の15%下）。
+# 今のルールの空き枠に入れた場合: 今のルールの毎日の資金（OPT_EQDUMP、乱数10通りの売買の記録）から、その日に空いている枠の数を数え、
+#   空いた枠（1枠＝資金の25%）でその日のうちに売る形を行ったとして、その日の損益を足す（その日のうちに売るので、今のルールの売買とはぶつからない）。
+
+LG_COSTS = (0.0, 0.001, 0.002)   # 往復。大型株は売りと買いの気配の差が小さい（backtest_lib の片道0.05〜0.1%に合わせる）
+LG_GAPS = (0.02, 0.03, 0.05)
+LG_TP = (0.01, 0.02, 0.03, 0.05)
+LG_SL = (None, 0.02, 0.03, 0.05)
+EQDUMP = {"87銘柄": ("OPT_EQDUMP_V60d10e20_87銘柄_2026-12-07.json",
+                    "買う順番: RSの高い順＋遅らせて買う 急落の底 合図の日の終値の2%下の指値（3日間）＋テーマの外の強い銘柄で空き枠を埋める（OPT_OUTSIDE=1、毎朝のツールと同じ）"),
+          "全業種": ("OPT_EQDUMP_V60d10e20_全業種_2026-12-07.json",
+                    "買う順番: RSの高い順＋遅らせて買う 急落の底 合図の日の終値の2%下の指値（3日間）")}
+
+
+def watch87():
+    """今の87銘柄（backtest_retest.py の --watch87 と同じ読み方。指数・ETFの行は入らない）"""
+    md = open(os.path.join(os.path.dirname(HERE), "新分析ツール", "テーマ監視銘柄.md"), encoding="utf-8").read()
+    return sorted({m.group(1) for m in re.finditer(r"(?m)^\| ([A-Z][A-Z0-9.\-]*) \|", md) if m.group(1) != "ティッカー"})
+
+
+def large_events(univ, min_gap=0.02, since="2015-01-01"):
+    """{日付: [窓の日]}。univ = "87銘柄"（今の87銘柄、後知恵あり）／"S&P500"（その日の構成銘柄、後知恵なし）"""
+    if univ == "87銘柄":
+        syms, mem = watch87(), None
+    else:
+        mem = bl.load_members(bl.DEFAULT_CACHE)
+        syms = sorted(mem)
+    ev = {}
+    for s in syms:
+        p = bl.load_prices(bl.DEFAULT_CACHE, s)
+        if not p:
+            continue
+        d, o, h, l, c, v = p["date"], p["o"], p["h"], p["l"], p["c"], p["v"]
+        n = len(d)
+        for i in range(20, n):
+            if d[i] < since:
+                continue
+            if mem is not None and not bl.is_member(mem[s], d[i]):
+                continue
+            if c[i - 1] <= 0 or not (l[i] <= o[i] <= h[i]):
+                continue
+            # 値段の誤り・売買のほとんどない日を除く（出来高0の日、直前20日の平均の売買代金が125万ドル未満。今のツールのバックテストと同じ水準）
+            if v[i] <= 0 or v[i - 1] <= 0 or sum(c[k] * v[k] for k in range(i - 20, i)) / 20 < 1_250_000:
+                continue
+            g = o[i] / c[i - 1] - 1
+            if g < min_gap or g > 1.0:
+                continue
+            # 数日持つ形のために、その後10日の値段も持つ
+            fut = [(o[j], h[j], l[j], c[j]) for j in range(i, min(n, i + 10))]
+            ev.setdefault(d[i], []).append({"sym": s, "gap": g, "o": o[i], "h": h[i], "l": l[i], "c": c[i], "fut": fut})
+    return ev
+
+
+def lg_intraday(e, tp, sl, tp_first=False):
+    o, h, l, c = e["o"], e["h"], e["l"], e["c"]
+    up = tp is not None and h >= o * (1 + tp)
+    dn = sl is not None and l <= o * (1 - sl)
+    if up and dn:
+        return tp if tp_first else -sl
+    if dn:
+        return -sl
+    if up:
+        return tp
+    return c / o - 1
+
+
+def lg_hold(e, ndays, stop=0.15):
+    """寄り付きで買い、ndays 日目の引けで売る（1＝その日の引け）。安値が買値の15%下に届いたらそこで売る"""
+    b = e["o"]
+    fut = e["fut"][:ndays]
+    for (o, h, l, c) in fut:
+        if l <= b * (1 - stop):
+            return min(o, b * (1 - stop)) / b - 1
+    return fut[-1][3] / b - 1
+
+
+def lg_picks(ev, days, gap, top):
+    return {d: sorted([e for e in ev.get(d, []) if e["gap"] >= gap], key=lambda e: -e["gap"])[:top] for d in days}
+
+
+def cmd_large_daily(a):
+    days = trading_days(a.since)
+    out = []
+    P = out.append
+    P(f"# 案1: 寄り付きで窓を開けて上がった大型株を寄り付きで買う（日足、{a.since}〜{days[-1]}、{len(days)}取引日）\n")
+    P("87銘柄＝今の監視銘柄（後知恵あり）。S&P500＝その日の構成銘柄（後知恵なし。株価の取れない122銘柄は入らない）。"
+      "出来高0の日・直前20日の平均の売買代金125万ドル未満の日は除く。窓＝寄り付き÷前日の終値−1（寄り付き前の値上がり率の代わり）。利確・損切りはその値段にちょうど約定。"
+      "日足では同じ日に利確と損切りの両方に届いたときの順番が分からないので、損切りありの形は「損切りが先（厳しめ）〜利確が先（甘め）」の幅で出す。損切りなしの形は正確。\n")
+    for univ in ("87銘柄", "S&P500"):
+        ev = large_events(univ, min(LG_GAPS), a.since)
+        P(f"\n## {univ}\n")
+        P("窓の日の数: " + "、".join(f"+{g:.0%}以上 {sum(1 for v in ev.values() for e in v if e['gap'] >= g):,}件" for g in LG_GAPS) + "\n")
+        P("### その日のうちに売る形（窓の日は全部買う。1回ごと、費用を引く前）\n")
+        P("| 窓 | 利確 | 損切り | 件数 | 1回平均（厳しめ〜甘め） | 勝率 | 利確に届いた割合 |")
+        P("|---|---|---|---|---|---|---|")
+        for g in LG_GAPS:
+            es = [e for v in ev.values() for e in v if e["gap"] >= g]
+            if not es:
+                continue
+            xs = [e["c"] / e["o"] - 1 for e in es]
+            P(f"| +{g:.0%} | なし（引けで売る） | なし | {len(es):,} | {st.mean(xs):+.2%} | {sum(1 for r in xs if r > 0) / len(xs):.0%} | ― |")
+            for tp in LG_TP:
+                for sl in LG_SL:
+                    a0 = [lg_intraday(e, tp, sl, False) for e in es]
+                    a1 = [lg_intraday(e, tp, sl, True) for e in es]
+                    hit = sum(1 for e in es if e["h"] >= e["o"] * (1 + tp)) / len(es)
+                    m = f"{st.mean(a0):+.2%}" if sl is None else f"{st.mean(a0):+.2%}〜{st.mean(a1):+.2%}"
+                    P(f"| +{g:.0%} | +{tp:.0%} | {'なし' if sl is None else f'−{sl:.0%}'} | {len(es):,} | {m} | {sum(1 for r in a0 if r > 0) / len(a0):.0%} | {hit:.0%} |")
+        P("\n### 数日持つ形（寄り付きで買い、N日目の引けで売る。損切りは買値の15%下。1回ごと、費用を引く前）\n")
+        P("| 窓 | 持つ日数 | 件数 | 1回平均 | 中央値 | 勝率 | 2015〜2021年 1回平均 | 2022年〜 1回平均 |")
+        P("|---|---|---|---|---|---|---|---|")
+        for g in LG_GAPS:
+            es = [(d, e) for d, v in ev.items() for e in v if e["gap"] >= g]
+            for nd in (1, 2, 3, 5, 10):
+                xs = [(d, lg_hold(e, nd)) for d, e in es if len(e["fut"]) >= nd]
+                if not xs:
+                    continue
+                r = [x for _, x in xs]
+                r1 = [x for d, x in xs if d < "2022"]
+                r2 = [x for d, x in xs if d >= "2022"]
+                P(f"| +{g:.0%} | {nd}日 | {len(r):,} | {st.mean(r):+.2%} | {st.median(r):+.2%} | {sum(1 for x in r if x > 0) / len(r):.0%} | "
+                  f"{st.mean(r1) if r1 else 0:+.2%} | {st.mean(r2) if r2 else 0:+.2%} |")
+        # 年ごと（窓+3%、引けで売る／+2%利確・損切りなし）
+        P("\n### 年ごと（窓+3%以上、全部買う。費用を引く前）\n")
+        P("| 年 | 件数 | 引けで売る 1回平均 | +2%利確・損切りなし 1回平均 | +2%利確に届いた割合 | 5日持つ 1回平均 |")
+        P("|---|---|---|---|---|---|")
+        for y in sorted({d[:4] for d in days}):
+            es = [e for d, v in ev.items() if d[:4] == y for e in v if e["gap"] >= 0.03]
+            if not es:
+                continue
+            x1 = [e["c"] / e["o"] - 1 for e in es]
+            x2 = [lg_intraday(e, 0.02, None) for e in es]
+            x3 = [lg_hold(e, 5) for e in es if len(e["fut"]) >= 5]
+            hit = sum(1 for e in es if e["h"] >= e["o"] * 1.02) / len(es)
+            P(f"| {y} | {len(es):,} | {st.mean(x1):+.2%} | {st.mean(x2):+.2%} | {hit:.0%} | {st.mean(x3) if x3 else 0:+.2%} |")
+    txt = "\n".join(out) + "\n"
+    print(txt)
+    if a.out:
+        open(a.out, "w", encoding="utf-8").write(txt)
+
+
+def held_counts(trades, days):
+    idx = {d: i for i, d in enumerate(days)}
+    diff = [0] * (len(days) + 1)
+    for r in trades:
+        b, s = r[0], r[1] or days[-1]
+        if b not in idx:
+            continue
+        i0 = idx[b]
+        i1 = idx.get(s, len(days) - 1)
+        diff[i0] += 1
+        diff[i1 + 1] -= 1
+    out, run = [], 0
+    for i in range(len(days)):
+        run += diff[i]
+        out.append(run)
+    return out
+
+
+def eq_stats(eq, days, lo=None, hi=None):
+    xs = [(d, v) for d, v in zip(days, eq) if (lo is None or d >= lo) and (hi is None or d <= hi) and v is not None]
+    if len(xs) < 2:
+        return None, None
+    e0 = xs[0][1]
+    peak, mdd = e0, 0.0
+    for _, v in xs:
+        peak = max(peak, v)
+        mdd = max(mdd, 1 - v / peak)
+    yrs = (len(xs) - 1) / 252
+    return (xs[-1][1] / e0) ** (1 / yrs) - 1, mdd
+
+
+def cmd_large_overlay(a):
+    out = []
+    P = out.append
+    P("# 案1: 今のルールの空き枠で、窓を開けて上がった大型株をその日のうちに売買した場合（今のルールの資金に足す）\n")
+    P("今のルールの毎日の資金（`OPT_EQDUMP_V60d10e20_*_2026-12-07.json`、株価12/04まで、売買の記録のある乱数10通り）から、"
+      "その日に持っている銘柄の数を数え（買った日〜売った日を保有中とする。売った日の枠は使わない＝厳しめ）、空いた枠（1枠＝資金の25%）で、"
+      "その日の窓の大きい順に1枠1銘柄ずつ寄り付きで買い、その日のうちに売ったとする。その日の資金全体の損益 = 今のルールの損益 + Σ(25% × その売買の損益 − 費用)。"
+      "損切りありの形は日足では順番が分からないので、損切りが先（厳しめ）と利確が先（甘め）の両方を出す。乱数10通りの中央値。\n")
+    forms = [("引けで売る", None, None)] + [(f"+{tp:.0%}で利確・損切りなし", tp, None) for tp in LG_TP] + \
+            [("+2%で利確・−2%で損切り", 0.02, 0.02), ("+3%で利確・−3%で損切り", 0.03, 0.03), ("+5%で利確・−5%で損切り", 0.05, 0.05)]
+    for base, (fn, key) in EQDUMP.items():
+        j = json.load(open(os.path.join(bl.DEFAULT_CACHE, "results", fn)))[key]
+        days = j["days"]
+        univ = "87銘柄" if base == "87銘柄" else "S&P500"
+        ev = large_events(univ, min(LG_GAPS), days[0])
+        helds = [held_counts(tr, days) for tr in j["trades"]]
+        eqs = j["eq"][:len(helds)]
+        P(f"\n## {base}（今のルール。買う銘柄: {univ}）\n")
+        free_share = st.mean(sum(max(0, 4 - h) for h in hc) / (4 * len(days)) for hc in helds)
+        P(f"空いている枠の割合（平均）: {free_share:.0%}\n")
+        P("| 窓 | 売り方 | 費用（往復） | 1年あたりの売買 | 年率（2015年〜） | 最大下落率 | 2015〜2021年 年率 | 2022年〜 年率 |")
+        P("|---|---|---|---|---|---|---|---|")
+        b = [eq_stats(e, days) for e in eqs]
+        b1 = [eq_stats(e, days, hi="2021-12-31")[0] for e in eqs]
+        b2 = [eq_stats(e, days, lo="2022-01-01")[0] for e in eqs]
+        P(f"| ― | 今のルールだけ | ― | ― | {st.median(x[0] for x in b):.1%} | {st.median(x[1] for x in b):.1%} | {st.median(b1):.1%} | {st.median(b2):.1%} |")
+        for g in LG_GAPS:
+            picks = lg_picks(ev, days, g, 4)
+            for name, tp, sl in forms:
+                for tf in ((False,) if sl is None else (False, True)):
+                    for cost in LG_COSTS:
+                        res, n_tr = [], []
+                        for e0, hc in zip(eqs, helds):
+                            ne, cnt = [e0[0]], 0
+                            for i in range(1, len(days)):
+                                if e0[i] is None or e0[i - 1] is None:
+                                    ne.append(ne[-1])
+                                    continue
+                                rb = e0[i] / e0[i - 1] - 1
+                                free = max(0, 4 - hc[i])
+                                ps = picks[days[i]][:free]
+                                add = sum(0.25 * ((lg_intraday(p, tp, sl, tf) if tp else p["c"] / p["o"] - 1) - cost) for p in ps)
+                                cnt += len(ps)
+                                ne.append(ne[-1] * (1 + rb + add))
+                            res.append((eq_stats(ne, days), eq_stats(ne, days, hi="2021-12-31")[0], eq_stats(ne, days, lo="2022-01-01")[0]))
+                            n_tr.append(cnt)
+                        lab = name if sl is None else name + ("（利確が先・甘め）" if tf else "（損切りが先・厳しめ）")
+                        P(f"| +{g:.0%} | {lab} | {cost:.1%} | {st.mean(n_tr) / (len(days) / 252):.0f} | {st.median(r[0][0] for r in res):.1%} | "
+                          f"{st.median(r[0][1] for r in res):.1%} | {st.median(r[1] for r in res):.1%} | {st.median(r[2] for r in res):.1%} |")
+    txt = "\n".join(out) + "\n"
+    print(txt)
+    if a.out:
+        open(a.out, "w", encoding="utf-8").write(txt)
+
+
+def cmd_large_fetch_m5(a):
+    mem = bl.load_members(bl.DEFAULT_CACHE)
+    syms = sorted(set(watch87()) | {t for t, sp in mem.items() if any(e >= "9999" for s, e in sp)})
+    syms = [s.replace(".", "-") for s in syms]
+    print(f"5分足を取る銘柄 {len(syms)}（87銘柄＋今のS&P500）", flush=True)
+    t0, cnt = time.time(), {}
+    with ThreadPoolExecutor(a.workers) as ex:
+        for i, r in enumerate(ex.map(fetch_m5_one, syms), 1):
+            cnt[r] = cnt.get(r, 0) + 1
+            if i % 100 == 0:
+                print(f"{i}/{len(syms)} {cnt} {time.time() - t0:.0f}秒", flush=True)
+    print("終わり", cnt, m5_dir())
+
+
+def cmd_large_m5(a):
+    d5 = os.path.join(M5, a.m5day) if a.m5day else sorted(os.path.join(M5, x) for x in os.listdir(M5))[-1]
+    mem = bl.load_members(bl.DEFAULT_CACHE)
+    w87 = set(watch87())
+    sp_now = {t for t, sp in mem.items() if any(e >= "9999" for s, e in sp)}
+    out = []
+    P = out.append
+    for univ, syms in (("87銘柄", sorted(w87)), ("S&P500（今の構成銘柄）", sorted(sp_now))):
+        data = {}
+        for s in syms:
+            fp = os.path.join(d5, s.replace(".", "-") + ".json.gz")
+            if os.path.exists(fp):
+                data[s] = load_m5_days(fp)
+        # 前日の終値は5分足の前日の取引時間の最後の足の終値（分割の調整がそろう）
+        rows = []
+        for s, dd in data.items():
+            ks = sorted(dd)
+            for k0, k1 in zip(ks, ks[1:]):
+                if k1 < a.since:
+                    continue
+                prev = [b for b in dd[k0] if 570 <= b[0] < 960]
+                bars = dd[k1]
+                reg = [b for b in bars if 570 <= b[0] < 960]
+                at900 = [b for b in bars if 240 <= b[0] <= 535]
+                at925 = [b for b in bars if 240 <= b[0] <= 565]
+                if len(prev) < 60 or len(reg) < 60 or not at900 or not at925:
+                    continue
+                pc = prev[-1][4]
+                rows.append({"d": k1, "s": s, "pre": at900[-1][4] / pc - 1, "p925": at925[-1][4], "reg": reg, "gap": reg[0][1] / pc - 1})
+        ds = sorted({r["d"] for r in rows})
+        P(f"\n# 案1（5分足）: {univ}、{ds[0]}〜{ds[-1]}、{len(ds)}取引日\n")
+        P("寄り付き前の値上がり率 = 米東部9:00までの最後の値段 ÷ 前日の引け − 1。利確・損切りは届いた5分足でちょうど約定（足の始値が越えていれば始値）、"
+          "同じ足で両方に届いたら損切りが先、どちらにも届かなければ引けで売る。窓の日は全部買う（1回ごと）。\n")
+        P("| 寄り付き前の値上がり | 買う値段 | 利確 | 損切り | 件数 | 1回平均 費用0% | 勝率 | 費用0.1% | 費用0.2% |")
+        P("|---|---|---|---|---|---|---|---|---|")
+        for g in LG_GAPS:
+            sel = [r for r in rows if r["pre"] >= g]
+            if not sel:
+                continue
+            for buy in ("pre", "open"):
+                xs = [r["reg"][-1][4] / (r["p925"] if buy == "pre" else r["reg"][0][1]) - 1 for r in sel]
+                bl_ = "9:25（寄り付き前）" if buy == "pre" else "寄り付き"
+                P(f"| +{g:.0%} | {bl_} | なし（引け） | なし | {len(xs)} | {st.mean(xs):+.2%} | {sum(1 for x in xs if x > 0) / len(xs):.0%} | {st.mean(xs) - 0.001:+.2%} | {st.mean(xs) - 0.002:+.2%} |")
+                for tp in LG_TP:
+                    for sl in LG_SL:
+                        xs = [exit_scan(r["p925"] if buy == "pre" else r["reg"][0][1], r["reg"], tp, sl)[0] for r in sel]
+                        P(f"| +{g:.0%} | {bl_} | +{tp:.0%} | {'なし' if sl is None else f'−{sl:.0%}'} | {len(xs)} | {st.mean(xs):+.2%} | "
+                          f"{sum(1 for x in xs if x > 0) / len(xs):.0%} | {st.mean(xs) - 0.001:+.2%} | {st.mean(xs) - 0.002:+.2%} |")
+    txt = "\n".join(out) + "\n"
+    print(txt)
+    if a.out:
+        open(a.out, "w", encoding="utf-8").write(txt)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -932,6 +1233,21 @@ def main():
     p.add_argument("--since", default="2015-01-01")
     p.add_argument("--out")
     p.set_defaults(fn=cmd_daily_small)
+    p = sp.add_parser("large-daily")
+    p.add_argument("--since", default="2015-01-01")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_large_daily)
+    p = sp.add_parser("large-overlay")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_large_overlay)
+    p = sp.add_parser("large-fetch-m5")
+    p.add_argument("--workers", type=int, default=6)
+    p.set_defaults(fn=cmd_large_fetch_m5)
+    p = sp.add_parser("large-m5")
+    p.add_argument("--since", default="2026-09-18")
+    p.add_argument("--m5day")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_large_m5)
     a = ap.parse_args()
     a.fn(a)
 
