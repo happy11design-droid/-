@@ -5121,6 +5121,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         trim_ = next((t["trim"] for t in trs if t.get("trim")), None)   # 2026-12-12（案エ）: (減らす日の組, 残す数)
         gm_ = next((t["goodm"] for t in trs if t.get("goodm")), None)
         qf2_ = bool(idle_) and str(idle_).endswith("_F2") and not TAXON   # 2026-12-13: 待っているQQQの増減（買い・売りの両方）に片道0.1%
+        # 2026-12-13 ユーザーの指示「全て検証して」（案3）: OPT_NOREUSE=1 なら、日中の損切り（寄り付きより後）で空いた枠・その銘柄・その業種は、
+        # その日の寄り付きの買いに使わない（翌取引日から）。窓を開けて損切りの値段より下で寄った売り（寄り付きで売る）とルールの手じまい（寄り付き）はそのまま
+        noreuse_ = os.environ.get("OPT_NOREUSE") == "1"
         tax_on = TAXON   # 2026-11-07（OPT_TAX=1）: 確定した損益に年ごとの税（20.315%、その年の中で損益を通算）。待っているQQQの売り買いも税の通算と手数料0.132%に入れる
         rz_, yr_, qb_, qh_ = 0.0, None, 0.0, 0.0
         _ig, _ii = IDLE.get(idle_, ({}, {})) if idle_ else ({}, {})
@@ -5182,7 +5185,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 held = [x for x in held if x is not h]
                 if log is not None:
                     log.append((h["t"]["in"], d, "abn", h["t"]["sym"]))
-            still = []
+            still, blk_ = [], []
             for h in held:
                 h["vp"] = h["v"]
                 v = h["t"]["path"].get(d)
@@ -5190,6 +5193,11 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     h["v"] = v
                 if h["t"]["out"] == d:
                     cash += h["size"] * h["v"]
+                    if noreuse_ and h["t"].get("stopped") and h["t"].get("xp") is not None:   # 案3: 日中の損切りか（売値が寄り付きより下）
+                        s_ = data[h["t"]["sym"]]
+                        k_ = pos_.setdefault(h["t"]["sym"], {x: i for i, x in enumerate(s_["date"])}).get(d)
+                        if k_ is not None and h["t"]["xp"] < s_["o"][k_] * (1 - 1e-9):
+                            blk_.append(h)
                     if tax_on:
                         rz_ += h["size"] * (h["v"] - 1)
                     if log is not None:
@@ -5201,6 +5209,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 else:
                     still.append(h)
             held = still
+            ghost_n += len(blk_)   # 案3（OPT_NOREUSE）: 日中の損切りで空いた枠はその日の買いに使わない
             if cb_ and len(cb_hist) >= cb_[0] and sum(cb_hist[-cb_[0]:]) >= cb_[1]:   # 直近 w 件のうち k 件以上が損切り → 今日から止める
                 cb_until, cb_hist = di[d] + cb_[2], []
                 cb_start, cb_on = di[d], True
@@ -5217,7 +5226,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             for t in sorted(by_in.get(d, []), key=lambda t: (rnd.random(),) if _RF["order"] else (t["prio"], rnd.random())):
                 if _RF["skip"] and rnd.random() < _RF["skip"]:   # 乱数で候補の一部を見送る（取れなかった注文の代わり。OPT_ROLL）
                     continue
-                if any(h["t"]["sym"] == t["sym"] for h in held):
+                if any(h["t"]["sym"] == t["sym"] for h in held + blk_):
                     continue
                 if dds_ and dd_on and t["rule"] not in ("S", "R"):
                     continue
@@ -5234,7 +5243,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 if t.get("daycap") and new_n >= t["daycap"]:   # 2026-12-12（案B）: 1日に新しく買うのはこの数まで
                     continue
                 if t.get("ghost"):
-                    if len(held) + ghost_n < slots and not (cap and sum(1 for h in held if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= cap):
+                    if len(held) + ghost_n < slots and not (cap and sum(1 for h in held + blk_ if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= cap):
                         ghost_n += 1
                         if t.get("rcap") and t["rule"] in t["rcap"][0]:
                             ghost_r += 1
@@ -5252,7 +5261,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     g_ = open_gap(h["t"]["sym"], d)
                     cash += h["size"] * h["vp"] * max(0.0, 1 + h["t"].get("L", 1) * (g_ - 1)) * (1 - COST)
                     held.remove(h)
-                if cap and sum(1 for h in held if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= cap:
+                if cap and sum(1 for h in held + blk_ if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= cap:
                     continue
                 lsm_ = ls_[1] if ls_ and len(ls_hist) >= ls_[0] and all(ls_hist[-ls_[0]:]) and t["rule"] not in ("S", "R") else 1.0
                 room_ = cash + (eq * (mg_[0] - 1) if mg_ else 0.0) + (eq / slots if extra_ else 0.0)   # 借りられる分を足した、使える金額
@@ -5821,7 +5830,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                                        sp["lim2"], sp["hadd"], sp["gem"], sp["stg"], sp["rr"], sp["bmid"], sp["c20"], delay=sp.get("delay"))
                if t["rule"] in sp["rules"] and (not t["x"] or (t["x"] == "c15" and sp["c15"]) or (t["x"] == "out" and sp["outside"])
                                                  or (t["x"] == "resv" and sp["resv"] and t["rule"] in sp["resv"]))]
-        if os.environ.get("OPT_BPRIO") == "1":   # 2026-12-13（答え合わせ）: 同じ日・同じ銘柄に押し目と急落の底の合図が両方出たら押し目だけ（2026-10-30 ユーザー決定。毎朝のツールと同じ）
+        if os.environ.get("OPT_BPRIO", "1") == "1":   # 2026-12-13（答え合わせ）: 同じ日・同じ銘柄に押し目と急落の底の合図が両方出たら押し目だけ（2026-10-30 ユーザー決定。毎朝のツールと同じ）
+            # 2026-12-13 ユーザーの指示「全て検証して」（案1）で既定にした。以前の数え方（乱数でどちらか）は OPT_BPRIO=0
             bset_ = {(t["sym"], t.get("sig")) for t in trs if t["rule"] == "B"}
             trs = [t for t in trs if not (t["rule"] == "C" and (t["sym"], t.get("sig")) in bset_)]
         if sp["vixrev"]:   # 逆張りは市場の恐怖が大きい日だけ買う（2026-10-26、ちょる子氏の Fear & Greed 20未満の代わりにVIX）: 合図の日のVIXの終値が thr 以上の日だけ
@@ -6425,6 +6435,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     if xs:
                         w(f"| {lab}（{cb_}） | {len(ks)} | {rl} | {len(xs)} | {sum(1 for x in xs if x > 0) / len(xs) * 100:.0f}% | {sum(xs) / len(xs) * 100:+.2f}% | {med(xs) * 100:+.2f}% |")
         w("")
+    if os.environ.get("OPT_THRU_RAND"):   # 2026-12-13 ユーザーの指示「全て検証して」（案2）: 通しも1年の区切りと同じ乱数（同じ日の候補の買う順番を乱数・候補の一部を見送る）で回す
+        _RF.update(skip=float(os.environ["OPT_THRU_RAND"]), order=True)
+    sdump_ = {}   # OPT_SEEDDUMP: 乱数ごとの (年率, 最大下落率, 2015〜2021年, 2022年〜)
     for nm, spec in forms:
         trs, sp = make(spec)
         for s0 in (5000, 7300):
@@ -6439,11 +6452,14 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 if SEP:
                     gs.append((1 + port(trs, s0 + q, sep_lo, days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"])[0]) ** sy - 1)
             res[(nm, s0)] = (med(cg), med(mm), med(ii), med(oo))
+            sdump_.setdefault(nm, {})[str(s0)] = [list(x) for x in zip(cg, mm, ii, oo)]
             b0 = res.get((REF, s0))
             ok = b0 and nm != REF and med(ii) > b0[2] and med(oo) > b0[3]
             w(f"| {nm} | {'1組目' if s0 == 5000 else '2組目'} | {pct(med(cg))} | {pct(med(mm))} | {pct(med(ii))} | {pct(med(oo))} | {pct(med(g3))} |"
               + (f" {pct(med(gs))} |" if SEP else "") + f" {'両方の期間で上' if ok else ''} |")
             print(nm, s0, file=sys.stderr)
+    if os.environ.get("OPT_SEEDDUMP"):
+        json.dump(sdump_, open(os.environ["OPT_SEEDDUMP"], "w"), ensure_ascii=False)
     if os.environ.get("OPT_YEARLY"):   # 年ごと（2026-11-03 直した: 続けて持った資金の、前の年の終わりから1年の増減。乱数30通りの中央値）
         # 以前は「その年の初めに空の枠から始めた1年」で、年末をまたぐ売買を数えていなかった（port は lo〜hi に買って売った売買だけを使う）。
         # そのため長く持つ売買の多い年（2024・2025年など）が大きくずれ、年ごとの数字をつなげても年率と合わなかった（ユーザーの指摘 2026-11-03）
