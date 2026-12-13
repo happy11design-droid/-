@@ -463,7 +463,7 @@ def cmd_m5_test(a):
         "E": "10:00に、9:30〜10:00で一番上がった上位3銘柄（寄り付き前の上位20の中）を買い、高値から−10%で売る（それ以外は引け）＝勢いへの乗り換えの近似",
         "F": "寄り付きの成行（9:30の5分足の始値）で買い、引けで売る",
     }
-    nsel = []
+    nsel, tops = [], {}
     for d in days:
         cands = []
         for s in data:
@@ -480,11 +480,13 @@ def cmd_m5_test(a):
             if not at900 or not at925:
                 continue
             pre_chg = at900[-1][4] / pc - 1
-            pre_dv = sum(b[4] * b[5] for b in pre if b[0] <= 535)
-            cands.append({"s": s, "pre_chg": pre_chg, "pre_dv": pre_dv, "buy": at925[-1][4], "reg": reg})
-        # 寄り付き前の値上がり上位20（寄り付き前の売買代金が5万ドル以上。ほとんど売買のない銘柄は買えないため）
-        cands = [c for c in cands if c["pre_dv"] >= 50_000 and c["pre_chg"] >= 0.10]
+            # Yahooの5分足は寄り付き前の出来高が0になっているので、売買の多さは「9:00までに値段が付いた5分足の数」で見る
+            pre_n = len(at900)
+            cands.append({"s": s, "pre_chg": pre_chg, "pre_n": pre_n, "buy": at925[-1][4], "reg": reg})
+        # 寄り付き前の値上がり上位（9:00までに値段の付いた5分足が6本以上。ほとんど売買のない銘柄は買えないため）
+        cands = [c for c in cands if c["pre_n"] >= 6 and c["pre_chg"] >= 0.10]
         top = sorted(cands, key=lambda c: -c["pre_chg"])[:a.top]
+        tops[d] = top
         nsel.append(len(top))
         for k in trades:
             rs = []
@@ -538,7 +540,7 @@ def cmd_m5_test(a):
             trades[k] += rs
             if rs:
                 daily[k][d] = st.mean(rs)
-    P(f"1日の銘柄数（寄り付き前の値上がり+10%以上・売買代金5万ドル以上の上位{a.top}）: 平均 {st.mean(nsel):.1f}\n")
+    P(f"1日の銘柄数（寄り付き前の値上がり+10%以上・9:00までに値段の付いた5分足が6本以上、の上位{a.top}）: 平均 {st.mean(nsel):.1f}\n")
     P("| 買い方・売り方 | 件数 | 1回平均 | 中央値 | 勝率 | 資金全体 費用0% の期間の損益 | 最大下落率 | 費用1% の期間の損益 | 費用2% の期間の損益 |")
     P("|---|---|---|---|---|---|---|---|---|")
     for k in trades:
@@ -552,6 +554,34 @@ def cmd_m5_test(a):
             cells.append((eq - 1, mdd))
         P(f"| {k}: {labels[k]} | {len(x):,} | {st.mean(x):+.2%} | {st.median(x):+.2%} | {sum(1 for r in x if r > 0) / len(x):.0%} | "
           f"{cells[0][0]:+.0%} | {cells[0][1]:.0%} | {cells[1][0]:+.0%} | {cells[2][0]:+.0%} |")
+    # D（利確・損切り）の幅を変えた形（選びすぎに注意: 全部の形を載せる）
+    P("\n### D の利確・損切りの幅を変えた形（寄り付き前の9:25に買う。どちらにも届かなければ引けで売る。全部の形を載せる）\n")
+    P("| 利確 | 損切り | 件数 | 1回平均 | 勝率 | 費用0% の期間の損益 | 最大下落率 | 費用1% の期間の損益 | 費用2% の期間の損益 |")
+    P("|---|---|---|---|---|---|---|---|---|")
+    for tp in (0.05, 0.10, 0.20, 0.30):
+        for sl in (0.05, 0.10, 0.20):
+            xs, dr = [], {}
+            for d in days:
+                rs = []
+                for c in tops.get(d, []):
+                    b, r = c["buy"], None
+                    for x in c["reg"]:
+                        if x[3] <= b * (1 - sl):
+                            r = -sl
+                            break
+                        if x[2] >= b * (1 + tp):
+                            r = tp
+                            break
+                    rs.append(r if r is not None else c["reg"][-1][4] / b - 1)
+                if rs:
+                    xs += rs
+                    dr[d] = st.mean(rs)
+            cells = []
+            for cost in (0.0, 0.01, 0.02):
+                _, mdd, eq = equity_stats(days, {d: v - cost for d, v in dr.items()})
+                cells.append((eq - 1, mdd))
+            P(f"| +{tp:.0%} | −{sl:.0%} | {len(xs):,} | {st.mean(xs):+.2%} | {sum(1 for r in xs if r > 0) / len(xs):.0%} | "
+              f"{cells[0][0]:+.0%} | {cells[0][1]:.0%} | {cells[1][0]:+.0%} | {cells[2][0]:+.0%} |")
     # 記事の前提「寄り付き前に動いた銘柄は、取引時間中も大きく動く」
     P("\n## 記事の前提「寄り付き前に大きく動いた銘柄は、取引時間中も大きく動く」の確かめ\n")
     P("| 寄り付き前（9:00）の値上がり率 | 件数 | 取引時間中の値幅（高値÷安値−1）の中央値 | 寄り付き前の値段（9:25）から引けまでの平均 | 中央値 | 引けで上がっていた割合 | 9:25の値段より上の高値を付けた割合 |")
@@ -568,7 +598,7 @@ def cmd_m5_test(a):
             reg = [b for b in bars if 570 <= b[0] < 960]
             if not pre or not p925 or len(reg) < 30:
                 continue
-            if sum(b[4] * b[5] for b in pre) < 50_000:
+            if len(pre) < 6:
                 continue
             hi, lo = max(x[2] for x in reg), min(x[3] for x in reg)
             rows.append((pre[-1][4] / pc - 1, hi / lo - 1, reg[-1][4] / p925[-1][4] - 1, hi > p925[-1][4] * 1.0001))
