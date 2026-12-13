@@ -5123,7 +5123,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         qf2_ = bool(idle_) and str(idle_).endswith("_F2") and not TAXON   # 2026-12-13: 待っているQQQの増減（買い・売りの両方）に片道0.1%
         # 2026-12-13 ユーザーの指示「全て検証して」（案3）: OPT_NOREUSE=1 なら、日中の損切り（寄り付きより後）で空いた枠・その銘柄・その業種は、
         # その日の寄り付きの買いに使わない（翌取引日から）。窓を開けて損切りの値段より下で寄った売り（寄り付きで売る）とルールの手じまい（寄り付き）はそのまま
-        noreuse_ = os.environ.get("OPT_NOREUSE") == "1"
+        # 2026-12-13 ユーザーの指示「検証して」（次1）で既定にした。以前の数え方（その日の寄り付きに使う）は OPT_NOREUSE=0
+        noreuse_ = os.environ.get("OPT_NOREUSE", "1") == "1"
         tax_on = TAXON   # 2026-11-07（OPT_TAX=1）: 確定した損益に年ごとの税（20.315%、その年の中で損益を通算）。待っているQQQの売り買いも税の通算と手数料0.132%に入れる
         rz_, yr_, qb_, qh_ = 0.0, None, 0.0, 0.0
         _ig, _ii = IDLE.get(idle_, ({}, {})) if idle_ else ({}, {})
