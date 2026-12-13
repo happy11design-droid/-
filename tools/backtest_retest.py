@@ -3718,6 +3718,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             gap_[d] = (gap0.get(d, 1.0) if on_ else 1.0) * f_
             intra_[d] = intra0.get(d, 1.0) if on_ else 1.0
         return gap_, intra_
+    if "QQQ" in IDLE:   # 2026-12-13（答え合わせ）: 待っているQQQの売り買いの両方に片道0.1%（その日のQQQの増減に手数料。port の qf2_）
+        IDLE["QQQ_F2"] = IDLE["QQQ"]
     for key_, sym_, ref_, n_ in (("QQQ200", "QQQ", "QQQ", 200), ("QQQ50", "QQQ", "QQQ", 50), ("QQQS50", "QQQ", "^SOX", 50), ("SPY200", "SPY", "SPY", 200)):
         v_ = _idle_trend(sym_, ref_, n_)
         if v_:
@@ -4975,7 +4977,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         continue
                     b = {**b, "i0": k_, "px": px_, "i1": x_[0], "xp": x_[1]}
                 else:   # 急落の底の手じまい（5日線）はそのまま。損切りは下の共通の処理で買った値段から
-                    b = {**b, "i0": k_, "px": px_}
+                    b = {**b, "i0": k_, "px": px_, "sig0": s["date"][i0_ - 1]}   # sig0: 元の合図の日（2026-12-13、押し目と同じ日の合図かを見る）
             if hotwait and b["rule"] in ("M", "V"):   # 過熱（合図の日の終値が+2σより上かつRSI(14)>70）の順張りは2日待って寄り付きで買う。待つ間に抜けた水準より下に戻ったら見送る（hot_stage と同じ）
                 j = b["i0"] - 1
                 r14 = (s.get("rsi14") or [None] * len(s["c"]))[j]
@@ -5066,7 +5068,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         "s2": sdd60.get(sd, 0.0) <= -0.10, "sd": sd, "x": b.get("x"),
                         "stopped": b["xp"] <= b["px"] * (1 - stop) * 1.000001,   # 損切りで終わった（日中の逆指値。窓を開けて下で寄った場合も）
                         "ichi": b["rule"] not in ("M", "V") or (s["ten"][b["i0"] - 1] is not None and s["kij"][b["i0"] - 1] is not None and s["ten"][b["i0"] - 1] > s["kij"][b["i0"] - 1]),
-                        "reg": reg60(s, b["i0"] - 1), **ddh(s, b["i0"] - 1)})
+                        "reg": reg60(s, b["i0"] - 1), **ddh(s, b["i0"] - 1),
+                        "px": b.get("px"), "xp": b.get("xp"), "sig": b.get("sig0") or sd})   # 2026-12-13: 答え合わせ用に買値・売値（元の株）と合図の日を残す
         if os.environ.get("OPT_LOWMEM") == "1":   # 2026-12-04: 全業種で損切りの形を足すとメモリ（約7GB）を超えるので、前の形の売買を捨てる
             cache_tr.clear()
             import gc as _gc
@@ -5117,6 +5120,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         mg_ = next((t["margin"] for t in trs if t.get("margin")), None)
         trim_ = next((t["trim"] for t in trs if t.get("trim")), None)   # 2026-12-12（案エ）: (減らす日の組, 残す数)
         gm_ = next((t["goodm"] for t in trs if t.get("goodm")), None)
+        qf2_ = bool(idle_) and str(idle_).endswith("_F2") and not TAXON   # 2026-12-13: 待っているQQQの増減（買い・売りの両方）に片道0.1%
         tax_on = TAXON   # 2026-11-07（OPT_TAX=1）: 確定した損益に年ごとの税（20.315%、その年の中で損益を通算）。待っているQQQの売り買いも税の通算と手数料0.132%に入れる
         rz_, yr_, qb_, qh_ = 0.0, None, 0.0, 0.0
         _ig, _ii = IDLE.get(idle_, ({}, {})) if idle_ else ({}, {})
@@ -5257,7 +5261,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     break
                 cash -= size
                 new_n += 1   # 2026-12-12（案B）: その日に新しく買った数
-                if idle_ and not tax_on:   # 置いていた指数ETFを売る手数料（税を入れるときは引けでまとめて計算する）
+                if idle_ and not tax_on and not qf2_:   # 置いていた指数ETFを売る手数料（税を入れるときは引けでまとめて計算する）
                     cash -= min(cash, size * COST)
                 v0 = t["path"].get(d, 1.0)
                 if t["out"] == d:
@@ -5287,6 +5291,11 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 elif flow_ > 1e-9:
                     qb_ += flow_
                     cash -= QFEE * flow_
+                qh_ = max(cash, 0.0)
+            if qf2_:   # 2026-12-13: 前の日の引けのQQQ（値動きを入れた分）と今日の引けのQQQの差＝売り買いした分に片道0.1%
+                g_ = _ig.get(d, 1.0) * _ii.get(d, 1.0)
+                h_end = max(cash, 0.0)
+                cash -= COST * abs(h_end - qh_ * g_)
                 qh_ = max(cash, 0.0)
             eq = cash + sum(h["size"] * h["v"] for h in held)
             peak = max(peak, eq)
@@ -5574,6 +5583,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
           "損が3回続いたら勝つまで金額を半分": {"lossize": (3, 0.5)},
           "5〜10月は2倍ETFを使わない（季節）": {"etf": "reg_season"},
           "待っている現金をQQQに置く": {"idle": "QQQ"}, "待っている現金をSPYに置く": {"idle": "SPY"},
+          "待っている現金をQQQに置く（QQQの売り買いの両方に手数料）": {"idle": "QQQ_F2"},   # 2026-12-13 答え合わせ: 株を売った代金でQQQを買う側にも0.1%
           "待っている現金をQQQに置く（QQQが200日線の上のときだけ）": {"idle": "QQQ200"},
           "待っている現金をQQQに置く（QQQが50日線の上のときだけ）": {"idle": "QQQ50"},
           "待っている現金をQQQに置く（SOXが50日線の上のときだけ）": {"idle": "QQQS50"},
@@ -5811,6 +5821,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                                        sp["lim2"], sp["hadd"], sp["gem"], sp["stg"], sp["rr"], sp["bmid"], sp["c20"], delay=sp.get("delay"))
                if t["rule"] in sp["rules"] and (not t["x"] or (t["x"] == "c15" and sp["c15"]) or (t["x"] == "out" and sp["outside"])
                                                  or (t["x"] == "resv" and sp["resv"] and t["rule"] in sp["resv"]))]
+        if os.environ.get("OPT_BPRIO") == "1":   # 2026-12-13（答え合わせ）: 同じ日・同じ銘柄に押し目と急落の底の合図が両方出たら押し目だけ（2026-10-30 ユーザー決定。毎朝のツールと同じ）
+            bset_ = {(t["sym"], t.get("sig")) for t in trs if t["rule"] == "B"}
+            trs = [t for t in trs if not (t["rule"] == "C" and (t["sym"], t.get("sig")) in bset_)]
         if sp["vixrev"]:   # 逆張りは市場の恐怖が大きい日だけ買う（2026-10-26、ちょる子氏の Fear & Greed 20未満の代わりにVIX）: 合図の日のVIXの終値が thr 以上の日だけ
             thr_, rr_ = sp["vixrev"]
             trs = [t for t in trs if t["rule"] not in rr_ or (VIXC.get(t["sd"]) or 0) >= thr_]
@@ -6471,10 +6484,12 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             trs, sp = make(spec_)
             out = {"days": days, "eq": [], "live": [], "live_trades": [], "trades": []}
             byd = {(t["sym"], t["in"]): t for t in trs}
+            byd3 = {(t["sym"], t["in"], t["out"]): t for t in trs}   # 2026-12-13: 同じ銘柄・同じ買った日の売買が2つある（押し目と急落の底）ときの取り違えを防ぐ
+            _tt = lambda x: byd3.get((x[3], x[0], x[1])) or byd.get((x[3], x[0])) or {}
             # 売買の記録: (買った日, 売った日, 理由, 銘柄, ルール, 2倍ETFなら2, テーマの外なら1, 買う金額の倍率, 損益)。2026-11-22: 空き枠がテーマの外に回る割合を数えるため
-            trow = lambda x: [x[0], x[1], x[2], x[3], (byd.get((x[3], x[0])) or {}).get("rule"), 2 if (byd.get((x[3], x[0])) or {}).get("L") == 2 else 1,
-                              1 if (byd.get((x[3], x[0])) or {}).get("x") == "out" else 0, (byd.get((x[3], x[0])) or {}).get("szm", 1.0),
-                              (byd.get((x[3], x[0])) or {}).get("ret")]
+            trow = lambda x: [x[0], x[1], x[2], x[3], _tt(x).get("rule"), 2 if _tt(x).get("L") == 2 else 1,
+                              1 if _tt(x).get("x") == "out" else 0, _tt(x).get("szm", 1.0), _tt(x).get("ret"),
+                              _tt(x).get("px"), _tt(x).get("xp")]   # 2026-12-13: 答え合わせ用の買値・売値（元の株）
             for q in range(30):
                 for key, d_from in (("eq", days[0]), ("live", st_)):
                     lg = []
