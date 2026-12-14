@@ -5195,8 +5195,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 if h["t"]["out"] == d:
                     cash += h["size"] * h["v"]
                     if noreuse_ and h["t"].get("stopped") and h["t"].get("xp") is not None:   # 案3: 日中の損切りか（売値が寄り付きより下）
-                        s_ = data[h["t"]["sym"]]
-                        k_ = pos_.setdefault(h["t"]["sym"], {x: i for i, x in enumerate(s_["date"])}).get(d)
+                        sy_ = h["t"]["sym"].rstrip("+")   # 買い増しの分（"MU+" など）は元の銘柄の寄り付きで見る（2026-12-13 次Aで直した）
+                        s_ = data.get(sy_)
+                        k_ = pos_.setdefault(sy_, {x: i for i, x in enumerate(s_["date"])}).get(d) if s_ else None
                         if k_ is not None and h["t"]["xp"] < s_["o"][k_] * (1 - 1e-9):
                             blk_.append(h)
                     if tax_on:
@@ -5822,6 +5823,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         print(f"形の数 {len(V1)}", file=sys.stderr)
         return
     combos = [x for x in os.environ.get("OPT_COMBO", "").split(";") if x]
+    if os.environ.get("OPT_COMBO_FILE"):   # 2026-12-13（次A）: 形が多いと環境変数の長さの上限（128KB）を超えるので、形の一覧をjsonのファイルで渡す
+        combos = [x for x in json.load(open(os.environ["OPT_COMBO_FILE"])) if x]
     forms = list(V1.items()) if part == 1 else [("今のルール（傾きの小さい順）", {})] + [
         (c, {k: v for nm in c.split("＋") for k, v in V1[nm].items()}) for c in combos]
 
@@ -6237,8 +6240,22 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         rec_ = {k for k, d in enumerate(days) if _rr[0] <= d <= _rr[1] and k < len(days) - 1}   # 最後の日に始める分は数える日がない
         ks_ = sorted(set(range(k15, len(days) - 11, step_)) | rec_)
         out_ = {"days": days, "win": win_, "skip": _RF["skip"], "order": _RF["order"], "forms": {}}
+        # 2026-12-13（次A、全部の形のふるい）: 途中で止まっても続きから回せるように、OPT_ROLL_EVERY 形ごとに書き出し、
+        # OPT_ROLL_RESUME=1 なら書き出し済みの形は飛ばす（同じ始める日・乱数のときだけ）
+        if os.environ.get("OPT_ROLL_RESUME") == "1" and os.path.exists(os.environ["OPT_ROLL"]):
+            prev_ = _js.load(open(os.environ["OPT_ROLL"]))
+            if prev_.get("win") == win_ and prev_.get("days") == days and prev_.get("skip") == _RF["skip"]:
+                out_["forms"].update(prev_["forms"])
+                print("続きから", len(prev_["forms"]), file=sys.stderr)
+        every_ = int(os.environ.get("OPT_ROLL_EVERY", "0"))
         for nm_, spec_ in forms:
-            trs, sp = make(spec_)
+            if nm_ in out_["forms"]:
+                continue
+            try:
+                trs, sp = make(spec_)
+            except Exception as e_:   # 2026-12-13（次A）: 動かすのに別のファイルや指定がいる形は飛ばして記録する
+                print("形を飛ばした", nm_, repr(e_), file=sys.stderr)
+                continue
             rows_ = {}
             for k in ks_:
                 hk = len(days) - 1 if k in rec_ else min(k + win_, len(days) - 1)
@@ -6255,6 +6272,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 rows_[days[k]] = r_
             out_["forms"][nm_] = rows_
             print("始める日をずらす", nm_, len(rows_), file=sys.stderr)
+            if every_ and len(out_["forms"]) % every_ == 0:
+                _js.dump(out_, open(os.environ["OPT_ROLL"], "w"), ensure_ascii=False)
         _js.dump(out_, open(os.environ["OPT_ROLL"], "w"), ensure_ascii=False)
         return
     if os.environ.get("OPT_TRADELIST"):   # 2026-11-03 ユーザーの質問「運用を始めてから買いの判定をした銘柄で、含み損・損切りは何銘柄か」: その日以降に買う合図の売買を書き出す（株そのもの）
