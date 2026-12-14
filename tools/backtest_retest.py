@@ -4657,6 +4657,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         return sum((k - xm) * (v - ym) for k, v in enumerate(y)) / sum((k - xm) ** 2 for k in range(60)) * 252
 
     cache_tr = {}
+    cache_bs, last_bs = {}, [set()]   # 2026-12-14（次C）: 遅らせた押し目の元の合図（銘柄, 合図の日）。買えなかった合図も入れる
     def ddh(s, j):   # 合図の日の終値が、直近20・60・252取引日の高値（日中の高値）からどれだけ下か（2026-10-20 ユーザーの指示「直近の高値からより多く下落している順」）
         return {f"dh{n}": (s["c"][j] / max(s["h"][max(0, j - n + 1):j + 1]) - 1) if j >= 0 else 0.0 for n in (20, 60, 252)}
     def gem_trade(b, s, mode, stop):
@@ -4888,9 +4889,12 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                      bmid=False, c20=False, delay=None):
         key_ = (stop, rel8, xsell, close_stop, hotwait, c10, kx, tstop, pstop, m30, lim2, hadd, gem, stg, rr, bmid, c20, delay)
         if key_ in cache_tr:
+            last_bs[0] = cache_bs.get(key_, set())
             return cache_tr[key_]
         out = []
         seen_g = set()
+        delays_ = delay if delay and isinstance(delay[0], tuple) else ((delay,) if delay else ())   # 2026-12-14（次C）: 2つ並べると押し目と急落の底の両方を遅らせる
+        bsig_ = set()   # 遅らせた押し目の元の合図。同じ日・同じ銘柄の急落の底は、押し目の指値が約定しなくても買わない（押し目を先にする決まり。合図の日に押し目の注文を出す）
         for b in base:
             s = data[b["sym"]]
             g_ = None
@@ -4948,16 +4952,19 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     b = {**b, "px": lim_, "i1": x_[0], "xp": x_[1]}
                 else:
                     b = {**b, "px": lim_}
-            if delay and b["rule"] == delay[0]:   # 2026-11-03 ユーザーの指示: 押し目・急落の底を、合図から遅らせて買う（delay=(ルール, N日)）か、合図の日の終値の x 下の指値で買う（(ルール, "lim", x, 日数)）
+            delay_ = next((x for x in delays_ if x[0] == b["rule"]), None)
+            if delay_:   # 2026-11-03 ユーザーの指示: 押し目・急落の底を、合図から遅らせて買う（delay=(ルール, N日)）か、合図の日の終値の x 下の指値で買う（(ルール, "lim", x, 日数)）
                 i0_, n_ = b["i0"], len(s["c"])
+                if b["rule"] == "B":
+                    bsig_.add((b["sym"], s["date"][i0_ - 1]))
                 def _sold(j):   # その日までに売りの条件がそろっていたか（押し目: 上のバンドに届く・%b≧1、急落の底: 5日線を上回った翌日の寄り付き）
                     if b["rule"] == "C":
                         return j >= b["i1"]
                     return any((s["bb_up"][q - 1] is not None and s["h"][q] >= s["bb_up"][q - 1]) or (s["pctb"][q - 1] is not None and s["pctb"][q - 1] >= 1.0)
                                for q in range(i0_ + 1, j + 1))
-                if delay[1] == "lim":
-                    lim_, k_ = s["c"][i0_ - 1] * (1 - delay[2]), None
-                    for j in range(i0_, min(i0_ + delay[3], n_ - 1)):
+                if delay_[1] == "lim":
+                    lim_, k_ = s["c"][i0_ - 1] * (1 - delay_[2]), None
+                    for j in range(i0_, min(i0_ + delay_[3], n_ - 1)):
                         if _sold(j):
                             break
                         if s["l"][j] <= lim_:
@@ -4967,7 +4974,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         continue
                     px_ = min(s["o"][k_], lim_)
                 else:
-                    k_ = i0_ + delay[1]
+                    k_ = i0_ + delay_[1]
                     if k_ >= n_ - 1 or _sold(k_):
                         continue
                     px_ = s["o"][k_]
@@ -4975,7 +4982,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     x_ = sim.b3x({"sym": b["sym"], "in": s["date"][k_], "px": px_})
                     if not x_:
                         continue
-                    b = {**b, "i0": k_, "px": px_, "i1": x_[0], "xp": x_[1]}
+                    b = {**b, "i0": k_, "px": px_, "i1": x_[0], "xp": x_[1], "sig0": s["date"][i0_ - 1]}   # 2026-12-14（次C）: 押し目も元の合図の日を残す
                 else:   # 急落の底の手じまい（5日線）はそのまま。損切りは下の共通の処理で買った値段から
                     b = {**b, "i0": k_, "px": px_, "sig0": s["date"][i0_ - 1]}   # sig0: 元の合図の日（2026-12-13、押し目と同じ日の合図かを見る）
             if hotwait and b["rule"] in ("M", "V"):   # 過熱（合図の日の終値が+2σより上かつRSI(14)>70）の順張りは2日待って寄り付きで買う。待つ間に抜けた水準より下に戻ったら見送る（hot_stage と同じ）
@@ -5072,9 +5079,11 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         "px": b.get("px"), "xp": b.get("xp"), "sig": b.get("sig0") or sd})   # 2026-12-13: 答え合わせ用に買値・売値（元の株）と合図の日を残す
         if os.environ.get("OPT_LOWMEM") == "1":   # 2026-12-04: 全業種で損切りの形を足すとメモリ（約7GB）を超えるので、前の形の売買を捨てる
             cache_tr.clear()
+            cache_bs.clear()
             import gc as _gc
             _gc.collect()
         cache_tr[key_] = out
+        cache_bs[key_] = last_bs[0] = bsig_
         return out
 
     def lev(trs, mode):
@@ -5518,6 +5527,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
           "遅らせて買う 押し目7日後": {"delay": ("B", 7)},
           "遅らせて買う 押し目 合図の日の終値の3%下の指値（10日間）": {"delay": ("B", "lim", 0.03, 10)},
           "遅らせて買う 押し目 合図の日の終値の5%下の指値（10日間）": {"delay": ("B", "lim", 0.05, 10)},
+          # 2026-12-14 ユーザーの指示「検証して」（次C）: 上の2形は今のルールの「急落の底の2%下の指値」を外していた（delay の欄が1つ）。急落の底の指値を残したまま押し目も指値で買う
+          "急落の底の2%下の指値はそのまま 押し目を合図の日の終値の5%下の指値（10日間）で買う": {"delay": (("C", "lim", 0.02, 3), ("B", "lim", 0.05, 10))},
+          "急落の底の2%下の指値はそのまま 押し目を合図の日の終値の3%下の指値（10日間）で買う": {"delay": (("C", "lim", 0.02, 3), ("B", "lim", 0.03, 10))},
           "弱いグループ①直近1か月で一番弱いグループの押し目・急落の底は買わない": {"gskip": ("rank", "rev")},
           "弱いグループ②グループが50日線より下で線が下向きなら押し目・急落の底は買わない": {"gskip": ("trend", "rev")},
           "弱いグループ③グループが50日線より下で線が下向きなら全部のルールで買わない": {"gskip": ("trend", "all")},
@@ -5836,7 +5848,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                                                  or (t["x"] == "resv" and sp["resv"] and t["rule"] in sp["resv"]))]
         if os.environ.get("OPT_BPRIO", "1") == "1":   # 2026-12-13（答え合わせ）: 同じ日・同じ銘柄に押し目と急落の底の合図が両方出たら押し目だけ（2026-10-30 ユーザー決定。毎朝のツールと同じ）
             # 2026-12-13 ユーザーの指示「全て検証して」（案1）で既定にした。以前の数え方（乱数でどちらか）は OPT_BPRIO=0
-            bset_ = {(t["sym"], t.get("sig")) for t in trs if t["rule"] == "B"}
+            bset_ = {(t["sym"], t.get("sig")) for t in trs if t["rule"] == "B"} | last_bs[0]   # 2026-12-14（次C）: 遅らせた押し目は買えなかった合図も
             trs = [t for t in trs if not (t["rule"] == "C" and (t["sym"], t.get("sig")) in bset_)]
         if sp["vixrev"]:   # 逆張りは市場の恐怖が大きい日だけ買う（2026-10-26、ちょる子氏の Fear & Greed 20未満の代わりにVIX）: 合図の日のVIXの終値が thr 以上の日だけ
             thr_, rr_ = sp["vixrev"]
