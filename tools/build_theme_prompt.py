@@ -130,6 +130,9 @@ def main():
                 if over > 0 and len(th) - i > over:
                     th = th[:len(th) - over] + CUT
             print(f"{head.splitlines()[0][3:]}: 1銘柄で{LIMIT}文字を超えるため、ニュースを縮めました", file=sys.stderr)
+        if len(fill(bt, th)) > LIMIT:   # それでも超えるときはテーマの状態を末尾から縮める
+            over = len(fill(bt, th)) - LIMIT + len(CUT)
+            th = th[:len(th) - over] + CUT
         p = fill(bt, th)
         if len(p) > LIMIT:
             sys.exit(f"1銘柄だけでも{LIMIT}文字を超えます（{len(p)}文字）。データファイルを短くしてください")
