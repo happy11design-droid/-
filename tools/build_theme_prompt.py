@@ -21,7 +21,7 @@ ORDER_CUT = re.compile(r"。\*\*(?:(?:2倍ETFで買う|株数の目安):|元の�
 
 # 2026-09-30 実測: 8,000文字は成功、9,500文字（約18KB）・9,800文字（ASCII、9.8KB）は即座に空の応答（exit 6）。
 # 文字数で数える上限で、ノートブックによらない（9/23 には12,000文字が通っていたので、上限が下がった）
-LIMIT = 8000
+LIMIT = int(os.environ.get("THEME_LIMIT", "8000"))
 CUT = "（文字数の上限のため、ここから後を省略）"
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "新分析ツール", "テーマ監視_送信プロンプト雛形.txt")
 
