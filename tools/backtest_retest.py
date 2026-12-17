@@ -3678,9 +3678,28 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         if kind == "ec":   # 半分→早い合図で3/4→確認の合図で全額
             return 1.0 if nc_ >= 1 else 0.75 if ne_ >= 1 else base
         return 1.0
+    # 2026-12-17 ユーザーの指示「資金の分散は年率や下落率に効くか？通常は資金の半分を運用し、明らかに相場が底を迎えたタイミングで残りの資金の半分を使って買い増し。
+    # あえて損切りしないパターンも検証して」: 「明らかな底」＝SOXが直近 look 取引日のうちに52週（252取引日）の最高値から th 以上下げたことがあり、その後に底の合図が出た日。
+    # 1つの下げで1回だけ（前の合図から120取引日のあいだは数えない）。合図の日の引けで判定し、翌取引日に動く（port の rsv）
+    _sdd = []
+    for k in range(nD):
+        x_ = [v for v in _sxl[max(0, k - 251):k + 1] if v]
+        _sdd.append(_sxl[k] / max(x_) - 1 if _sxl[k] and x_ else 0.0)
+    RSVSIG = {}
+    for nm_, th_, look_ in (("FTD_S", 0.20, 60), ("VIXPK", 0.20, 60), ("W30", 0.20, 120), ("P50", 0.20, 60)):
+        out_, last_ = set(), -999
+        for d in sorted(BOTTOM.get(nm_, ())):
+            k = di[d]
+            if min(_sdd[max(0, k - look_):k + 1]) <= -th_ and k - last_ > 120:
+                out_.add(d)
+                last_ = k
+        RSVSIG[nm_] = out_
+        BOTTOM["RSV_" + nm_] = out_   # 底で SOXX を買う形（index_trades）に使う
+    print("明らかな底（SOXが52週の最高値から−20%以上の後の底の合図、2015年〜）: " + "、".join(
+        f"{k_} " + " ".join(sorted(d for d in v if d >= "2015-01-01")) for k_, v in RSVSIG.items()), file=sys.stderr)
     if os.environ.get("OPT_SIGDUMP"):
         json.dump({"days": days, "sox": _sxl, "bottom": {k_: sorted(v) for k_, v in BOTTOM.items()},
-                   "wait": {k_: len([d for d in SKIPSET["wait_" + k_] if d >= "2015-01-01"]) for k_ in BOTTOM}},
+                   "wait": {k_: len([d for d in SKIPSET["wait_" + k_] if d >= "2015-01-01"]) for k_ in BOTTOM if "wait_" + k_ in SKIPSET}},
                   open(os.environ["OPT_SIGDUMP"], "w"))
         print("底の合図を書き出し", os.environ["OPT_SIGDUMP"], file=sys.stderr)
         return
@@ -5014,6 +5033,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         return s_["o"][k_] / s_["c"][k_ - 1] if k_ and s_["c"][k_ - 1] else 1.0
 
     _RF = {"skip": 0.0, "order": False, "cblog": False, "open_ok": False}   # 始める日をずらす検証（OPT_ROLL）だけで使う切り替え（2026-11-05）
+    RSVLOG = []   # 2026-12-17: 明らかな底での買い増し（乱数, 日, 銘柄, 資金に対する金額）
 
     def port(trs, seed, lo, hi, slots=4, cap=2, swap=None, abn=None, log=None):
         """abn: 保有全体の異常（2026-10-18）=(銘柄数 N か "all", 買値からの下げ X, "loser"|"all")。引けで、買値から X 以上下げた保有が N 銘柄以上
@@ -5037,6 +5057,15 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         cb_ = next((t["cb"] for t in trs if t.get("cb")), None)   # 2026-11-05: 損切りが続いたら止める (直近 w 件, うち k 件以上が損切り＝損で終わった売買, 止める取引日数)
         cb_hist, cb_until = [], -1
         cb_start, cb_on = -1, False   # 再開の合図で止める形（cb_[3]）: 止めた日の番号と、止めているかどうか
+        rsv_ = next((t["rsv"] for t in trs if t.get("rsv")), None)   # 2026-12-17: 資金を分ける（ふだんは base の金額、明らかな底の翌日から win 取引日は枠を大きく・保有に買い増し）
+        rsv_win, rsv_add = set(), set()
+        if rsv_ and rsv_["sig"]:
+            for d_s in RSVSIG.get(rsv_["sig"], ()):
+                k_s = di[d_s]
+                if k_s + 1 < len(days):
+                    rsv_add.add(days[k_s + 1])
+                    rsv_win |= set(days[k_s + 1:k_s + 1 + rsv_["win"]])
+        nslot = lambda hs: sum(1 for h in hs if not h.get("free"))   # 買い増しの分・予備で買った指数は枠に数えない
         dds_ = next((t["ddstop"] for t in trs if t.get("ddstop")), None)   # 2026-11-05: 資金（含み損込み）が最高値から x 下げたら全部売り、SOXが20日線を上回るまで止める
         dd_pk, dd_on = 1.0, False
         def cb_resume(k):   # 前の日（k）の引けで、再開の合図がそろったか（2026-11-05）
@@ -5109,6 +5138,22 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 if di[d] - cb_start >= 1 and cb_resume(di[d] - 1):
                     cb_until, cb_on = -1, False
             eq = cash + sum(h["size"] * h["v"] for h in held)
+            if rsv_ and d in rsv_add and rsv_["mode"] in ("add", "both"):   # 明らかな底の翌日の寄り付きで、持っている株に予備の資金（資金×(1−base)×dep）を等分で買い増す（1銘柄は今の金額まで）
+                el_ = [h for h in held if not h.get("free") and h.get("vp") is not None and h["t"]["path"].get(d) is not None]
+                if el_:
+                    tot_ = min(cash, eq * (1 - rsv_["base"]) * rsv_["dep"])
+                    for h in el_:
+                        g_ = open_gap(h["t"]["sym"], d)
+                        vo_ = h["vp"] * max(0.0, 1 + h["t"].get("L", 1) * (g_ - 1))
+                        if vo_ <= 0:
+                            continue
+                        add_ = min(tot_ / len(el_), h["size"] * h["vp"], cash)
+                        if add_ <= 0:
+                            continue
+                        p2_ = {x: v * (1 - COST) / vo_ for x, v in h["t"]["path"].items() if x >= d}
+                        cash -= add_
+                        held.append({"t": {**h["t"], "path": p2_, "in": d}, "size": add_, "v": p2_[d], "free": True, "addon": True})
+                        RSVLOG.append((seed if lo == days[0] else -1, d, h["t"]["sym"], add_ / eq))
             if dds_ and dd_on and di[d] >= 61:   # 止めている間: 前の日の引けで SOX が20日線を上回ったら再開（最高値をその日の資金に置き直す）
                 x_ = _sxl[di[d] - 20:di[d]]
                 if None not in x_ and _sxl[di[d] - 1] > sum(x_) / 20:
@@ -5122,16 +5167,23 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     continue
                 if cb_ and di[d] < cb_until and t["rule"] not in ("S", "R"):   # 損切りが続いたので止めている間は新しく買わない
                     continue
-                if t.get("maxheld") and len(held) + ghost_n >= t["maxheld"]:   # 下げの局面では保有をこの数まで（2026-11-02）
+                if t.get("maxheld") and nslot(held) + ghost_n >= t["maxheld"]:   # 下げの局面では保有をこの数まで（2026-11-02）
                     continue
                 if t.get("weak") and sum(1 for h in held if h["t"].get("weak")) >= t["weakcap"]:   # 弱い87銘柄は同時にこの数まで（2026-11-22）
                     continue
                 if t.get("ghost"):
-                    if len(held) + ghost_n < slots and not (cap and sum(1 for h in held if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= cap):
+                    if nslot(held) + ghost_n < slots and not (cap and sum(1 for h in held if not h.get("free") and ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= cap):
                         ghost_n += 1
                     continue
-                extra_ = gm_ and t.get("good") and len(held) + ghost_n >= slots and sum(1 for h in held if h.get("extra")) < 1
-                if len(held) + ghost_n >= slots and not extra_:
+                if t.get("rsvidx"):   # 予備の資金で指数を買う（枠・業種の上限に数えない）
+                    size = min(eq * (1 - rsv_["base"]) * rsv_["dep"], cash)
+                    if size <= 0:
+                        continue
+                    cash -= size
+                    held.append({"t": t, "size": size, "v": t["path"].get(d, 1.0), "free": True})
+                    continue
+                extra_ = gm_ and t.get("good") and nslot(held) + ghost_n >= slots and sum(1 for h in held if h.get("extra")) < 1
+                if nslot(held) + ghost_n >= slots and not extra_:
                     # 乗り換え（2026-10-16）: swap=(ルール, 含み益の下限, RSの下限)。枠が埋まっていて、その合図なら、前日の終値で含み益が下限を超える保有のうち
                     # 一番大きいものを、その日の寄り付きで売って買う（2倍ETFの保有は寄り付きの値動きも2倍）
                     if not (swap and t["rule"] in swap[0] and t["rs"] >= swap[2]):
@@ -5143,11 +5195,12 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     g_ = open_gap(h["t"]["sym"], d)
                     cash += h["size"] * h["vp"] * max(0.0, 1 + h["t"].get("L", 1) * (g_ - 1)) * (1 - COST)
                     held.remove(h)
-                if cap and sum(1 for h in held if ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= cap:
+                if cap and sum(1 for h in held if not h.get("free") and ind.get(h["t"]["sym"]) == ind.get(t["sym"])) >= cap:
                     continue
                 lsm_ = ls_[1] if ls_ and len(ls_hist) >= ls_[0] and all(ls_hist[-ls_[0]:]) and t["rule"] not in ("S", "R") else 1.0
                 room_ = cash + (eq * (mg_[0] - 1) if mg_ else 0.0) + (eq / slots if extra_ else 0.0)   # 借りられる分を足した、使える金額
-                size = min(eq / slots * t.get("szm", 1.0) * lsm_, room_)   # szm: ボラティリティ・ターゲティングの金額の倍率（2026-11-05）
+                rsm_ = 1.0 if not rsv_ else (rsv_["base"] + (1 - rsv_["base"]) * rsv_["dep"] if d in rsv_win and rsv_["mode"] in ("slot", "both") else rsv_["base"])
+                size = min(eq / slots * t.get("szm", 1.0) * lsm_ * rsm_, room_)   # szm: ボラティリティ・ターゲティングの金額の倍率（2026-11-05）
                 if size <= 0:
                     break
                 cash -= size
@@ -5529,6 +5582,16 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         V1[f"守り（{nm_}）の日は保有3銘柄まで"] = {"half_in": nm_, "half_n": 3}   # 2026-12-07: 減らし方の度合い
         V1[f"守り（{nm_}）の日は1銘柄の金額を半分"] = {"half_sz": nm_, "half_szm": 0.5}
         V1[f"守り（{nm_}）の日は1銘柄の金額を4分の3"] = {"half_sz": nm_, "half_szm": 0.75}
+    if os.environ.get("OPT_RSV") == "1":   # 2026-12-17: 資金を分ける（ふだんは資金の半分で運用し、明らかな底で残りの資金を使う）。RSVSIG・port の rsv
+        RSVN = {"FTD_S": "フォロースルー・デー（SOX）", "VIXPK": "VIXのピークアウト", "W30": "ステージ2（SOXが上向きの30週線の上）", "P50": "50日線より上の割合15%→30%"}
+        V1["いつも資金の半分（1銘柄＝資金÷8、4銘柄まで）"] = {"rsv": {"base": 0.5, "sig": None, "mode": "none", "dep": 0.0, "win": 0}}
+        for k_, lab_ in RSVN.items():
+            V1[f"資金の半分で運用し底（{lab_}）の後120取引日は枠を4分の3に"] = {"rsv": {"base": 0.5, "sig": k_, "mode": "slot", "dep": 0.5, "win": 120}}
+            V1[f"資金の半分で運用し底（{lab_}）の後120取引日は枠を全額に"] = {"rsv": {"base": 0.5, "sig": k_, "mode": "slot", "dep": 1.0, "win": 120}}
+            V1[f"資金の半分で運用し底（{lab_}）で保有に買い増し・その後120取引日は枠を4分の3に"] = {"rsv": {"base": 0.5, "sig": k_, "mode": "both", "dep": 0.5, "win": 120}}
+            V1[f"資金の半分で運用し底（{lab_}）で保有に買い増しだけ"] = {"rsv": {"base": 0.5, "sig": k_, "mode": "add", "dep": 0.5, "win": 0}}
+            V1[f"資金の半分で運用し底（{lab_}）で予備の半分でSOXXを買う"] = {"rsv": {"base": 0.5, "sig": k_, "mode": "idx", "dep": 0.5, "win": 0}}
+            V1[f"資金の半分で運用し底（{lab_}）で予備の全部でSOXXを買う"] = {"rsv": {"base": 0.5, "sig": k_, "mode": "idx", "dep": 1.0, "win": 0}}
     V1["売り: 逆張りは終値が買値の7%下で売る"] = {"pstop": (0.07, RV_)}
     # 2026-12-04 ユーザーの指示「どちらも検証して」: 下げの最中に持っている株を守る（買ってすぐの下げだけ早めに切る。その後は今の15%）
     V1["早めの損切り①急落の底は買ってから5日以内に終値が買値の8%下なら翌朝売る"] = {"pstop": (0.08, ("C",), 5)}
@@ -5879,6 +5942,11 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             trs = [{**t, "goodm": sp["goodm"], "good": t["rule"] == "C" and t["s50"] <= th_} for t in trs]
         if sp.get("idle"):   # 2026-11-06: 待っている現金を指数ETFに置く（port で計算）
             trs = [{**t, "idle": sp["idle"]} for t in trs]
+        if sp.get("rsv"):   # 2026-12-17: 資金を分ける（port で計算）。idx の形は、明らかな底の翌日の寄り付きで SOXX を買い、SOXの終値が50日線を下回ったら（10取引日たってから）売る（最長250取引日）
+            rv_ = sp["rsv"]
+            if rv_["mode"] == "idx":
+                trs = trs + [{**t, "rsvidx": True, "sym": "SOXX予備"} for t in index_trades("RSV_" + rv_["sig"], "ma50", 250, True, STOP)]
+            trs = [{**t, "rsv": rv_} for t in trs]
         if sp.get("lossize"):   # 2026-11-06（ミネルヴィニ・オニールの本の回答）: 損が続いたら買う金額を減らす（port で判定）
             trs = [{**t, "lossize": sp["lossize"]} for t in trs]
         if sp.get("short"):   # 2026-11-04: 引き金の間は SOXX を空売り
@@ -6065,6 +6133,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         ks_ = sorted(set(range(k15, len(days) - 11, step_)) | rec_)
         out_ = {"days": days, "win": win_, "skip": _RF["skip"], "order": _RF["order"], "forms": {}}
         for nm_, spec_ in forms:
+            if nm_ == "今のルール（傾きの小さい順）" and os.environ.get("OPT_SKIPOLD") == "1":   # 2026-12-17: 古いルールを飛ばす
+                continue
             trs, sp = make(spec_)
             rows_ = {}
             for k in ks_:
@@ -6264,6 +6334,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         w(f"| {lab}（{cb_}） | {len(ks)} | {rl} | {len(xs)} | {sum(1 for x in xs if x > 0) / len(xs) * 100:.0f}% | {sum(xs) / len(xs) * 100:+.2f}% | {med(xs) * 100:+.2f}% |")
         w("")
     for nm, spec in forms:
+        if os.environ.get("OPT_NOTABLE") == "1":   # 2026-12-17: 通しの表を飛ばす（OPT_EQDUMP だけ使うとき）
+            break
         trs, sp = make(spec)
         for s0 in (5000, 7300):
             cg, mm, ii, oo, g3, gs = [], [], [], [], [], []
@@ -6306,7 +6378,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     prev_ = e_
             w(f"| {nm} | " + " | ".join(pct(med(per_[y])) if per_[y] else "—" for y in years) + " |")
             print("年ごと", nm, file=sys.stderr)
-    good = [nm for nm, _ in forms if nm not in (REF, "今のルール（傾きの小さい順）") and all(res[(nm, s)][2] > res[(REF, s)][2] and res[(nm, s)][3] > res[(REF, s)][3] for s in (5000, 7300))]
+    good = [nm for nm, _ in forms if res and nm not in (REF, "今のルール（傾きの小さい順）") and all(res[(nm, s)][2] > res[(REF, s)][2] and res[(nm, s)][3] > res[(REF, s)][3] for s in (5000, 7300))]
     w(f"\n2組とも、2015〜2021年・2022年〜の両方で「{REF}」を上回った形: " + ("、".join(good) or "なし") + "\n")
     w("- この結果はルールの条件どおりに機械的に計算したもので、Claudeによる個別銘柄の売買判断ではない。")
     open(OUTDIR + f"直した数え方で年率を上げる形を探す_{part}" + os.environ.get("OUT_SUFFIX", "") + ".md", "w", encoding="utf-8").write("\n".join(L) + "\n")
@@ -6319,7 +6391,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         for nm_, spec_ in forms:   # OPT_EQDUMP_ALL=1 なら全部の形（キーは形の名前）、なければ REF だけ（以前の形式）
             if nm_ != REF and os.environ.get("OPT_EQDUMP_ALL") != "1":
                 continue
+            if nm_ == "今のルール（傾きの小さい順）" and os.environ.get("OPT_SKIPOLD") == "1":   # 2026-12-17: 古いルールを飛ばす
+                continue
             trs, sp = make(spec_)
+            RSVLOG.clear()
             out = {"days": days, "eq": [], "live": [], "live_trades": [], "trades": []}
             byd = {(t["sym"], t["in"]): t for t in trs}
             # 売買の記録: (買った日, 売った日, 理由, 銘柄, ルール, 2倍ETFなら2, テーマの外なら1, 買う金額の倍率, 損益)。2026-11-22: 空き枠がテーマの外に回る割合を数えるため
@@ -6336,6 +6411,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         out["live_trades"].append([trow(x) for x in lg if x[0] not in ("eq", "req", "cb")])
                     elif q < 10:
                         out["trades"].append([trow(x) for x in lg if x[0] not in ("eq", "req", "cb")])
+            if RSVLOG:   # 2026-12-17: 明らかな底での買い増し（2015年〜続けて運用した乱数1通り目の日と金額）
+                ad_ = sorted({x[1] for x in RSVLOG if x[0] == 5000})
+                out["adds"] = [[x[1], x[2], round(x[3], 4)] for x in RSVLOG if x[0] == 5000]
+                print("買い増し", nm_, "乱数1通り目:", "、".join(f"{d_}（{sum(x[3] for x in RSVLOG if x[0] == 5000 and x[1] == d_) * 100:.1f}%・{sum(1 for x in RSVLOG if x[0] == 5000 and x[1] == d_)}銘柄）" for d_ in ad_), file=sys.stderr)
             allf[nm_] = out
         allf["_regs"] = {k_: sorted(SKIPSET[k_]) for k_ in ("b50", "b50h", "b50nl", "b200h", "b50w30", "sox200", "both200") if k_ in SKIPSET}
         for k_ in ("FTD_N", "FTD_S", "W30"):   # 2026-11-26: 底の合図の日（フォロースルー・デー・ステージ2）。切り替えて混ぜる形の「攻めに戻す合図」に使う
