@@ -5260,6 +5260,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
     PR = {"slope": lambda t: (0 if t["ai"] else 1, t["s50"]),
           "rs": lambda t: (0 if t["ai"] else 1, -t["rs"]),
           "rs_noai": lambda t: -t["rs"],
+          "rand_all": lambda t: 0,   # 2026-12-19: 同じ日の候補を全部乱数の順に（AI関連も先にしない。10/16 の tools/backtest_stoploss.py と同じ）
           "grp63": lambda t: (grank(t["sym"], t["sd"], 63), -t["rs"]),   # 2026-11-04: 直近3か月で強いグループの候補から
           "grp21": lambda t: (grank(t["sym"], t["sd"], 21), -t["rs"]),
           "first_rs": lambda t: (0 if t["ai"] else 1, 0 if t["first"] else 1, -t["rs"]),
@@ -5312,6 +5313,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
     BASE = {"rules": ("B", "C", "M", "V"), "prio": "slope", "streak": None, "slots": 4, "cap": 2, "etf": "reg", "stop": STOP, "rel8": False, "swap": None, "xsell": None, "s2": False, "close_stop": False, "hotwait": False, "c10": False, "kx": None, "kb": None, "bsect": False, "indtop": None, "tstop": None, "pstop": None, "m30": False, "c15": False, "lim2": False, "hadd": None, "ichi": False, "outside": False, "abn": None, "gem": None, "resv": None, "stg": None, "rr": None, "bmid": False, "c20": False, "vixrev": None}
     V1 = {"今のルール（傾きの小さい順）": {},
           "買う順番: RSの高い順": {"prio": "rs"},
+          "買う順番: 乱数（AI関連も先にしない。10/16 の損切りの比べと同じ）": {"prio": "rand_all"},
           "買う順番: RSの高い順、同じ銘柄の2ルールは急落の底で買う": {"prio": "rs_dupC"},
           "買う順番: RSの高い順、同じ銘柄の2ルールは押し目で買う": {"prio": "rs_dupB"},
           "買う順番: RSの高い順、同じ銘柄の2ルールはミネルヴィニで買う": {"prio": "rs_dupM"},
