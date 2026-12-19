@@ -41,6 +41,10 @@ from backtest_market_signal import ema
 COST = COSTS[2]
 SLOTS = 4
 STOP = float(os.environ.get("BT_STOP", "0.15"))   # 損切りの幅。BT_STOP で変えると、全部のルールの売買をその幅で作り直す（2026-10-17、15%より広い幅の確かめ）
+# 2026-12-19 ユーザーの指示「全て実行して」（損切りなしを、どのルールで外すと効くかの内訳）: BT_STOP_RULE="B=0.99,C=0.99" のように、ルールごとの損切りの幅。
+# 書かなかったルールは BT_STOP。B=押し目、C=急落の底、M=ミネルヴィニ、V=新高値V2。指定しないときの動きは変わらない
+STOPR = {k_.strip(): float(v_) for k_, v_ in (x_.split("=") for x_ in os.environ.get("BT_STOP_RULE", "").split(",") if x_.strip())}
+stop_of = lambda r_: STOPR.get(r_, STOP)
 SCREEN, CONF1, CONF2 = (1000, 20), (5000, 50), (7300, 50)
 OUTDIR = "新分析ツール/バックテスト結果/"
 
@@ -1432,7 +1436,7 @@ def main():
         i0, n, px = idx(sym, t["in"]), len(c), t["px"]
         if i0 >= n - 1:   # 2026-10-18: データの最終日に買う売買は数えない（同じ日に買って売る扱いになり、枠を使わずに何十銘柄も買っていた）
             return None
-        floor, pend, j = px * (1 - STOP), False, i0
+        floor, pend, j = px * (1 - stop_of("B")), False, i0
         while j < n:
             if pend:
                 return j, o[j]
@@ -1447,7 +1451,7 @@ def main():
             j += 1
         return None
 
-    old, bs.STOP_MAX = bs.STOP_MAX, STOP
+    old, bs.STOP_MAX = bs.STOP_MAX, stop_of("B")
     try:
         b3_raw = bs.simulate(data, members, bs.O_method3, bs.X_upper_band, cb.START, end, ok=ctx["ok_rot"])
     finally:
@@ -1465,12 +1469,12 @@ def main():
     def from_gen(lst, rule, prio=0):
         return [rec(t["sym"], idx(t["sym"], t["in"]), idx(t["sym"], t["out"]), t["px"], t["px"] * (1 + t["ret"]), rule, prio) for t in lst]
 
-    base += from_gen(G(ctx["CR"](10), ctx["above5"], ctx["ok_rot"], STOP, 60), "C")
+    base += from_gen(G(ctx["CR"](10), ctx["above5"], ctx["ok_rot"], stop_of("C"), 60), "C")
     if os.environ.get("OPT_C15") == "1":   # 急落の底を RSI(2)≦15 にした場合に増える売買（2026-10-17、数値の調整の確かめ直し）。opt の形 c15 のときだけ使う
         have_ = {(t["sym"], t["i0"]) for t in base if t["rule"] == "C"}
-        base += [{**t, "x": "c15"} for t in from_gen(G(ctx["CR"](15), ctx["above5"], ctx["ok_rot"], STOP, 60), "C") if (t["sym"], t["i0"]) not in have_]
-    base += from_gen(G(bm2.E_base(2.0), ctx["below50"], ctx["ok_rot"], STOP), "M")
-    base += from_gen(G(ctx["v2o"], ctx["below50"], ctx["ok10"], STOP), "V")
+        base += [{**t, "x": "c15"} for t in from_gen(G(ctx["CR"](15), ctx["above5"], ctx["ok_rot"], stop_of("C"), 60), "C") if (t["sym"], t["i0"]) not in have_]
+    base += from_gen(G(bm2.E_base(2.0), ctx["below50"], ctx["ok_rot"], stop_of("M")), "M")
+    base += from_gen(G(ctx["v2o"], ctx["below50"], ctx["ok10"], stop_of("V")), "V")
     if os.environ.get("OPT_OUTSIDE") == "1":   # テーマの外の強い銘柄（毎朝の theme_scan.py の空き枠の候補。2026-10-18、バックテストに入れていなかったので確かめる）
         # S&P500の構成銘柄で、その週の監視銘柄でないもの: RS≧90・終値＞150日線＞20日前の150日線・流動性・業種の3カ月の強さが上位20%（backtest_industry と同じ）。
         # 4つのルールを同じように当て、新高値V2のRS上位10はテーマの外の銘柄の中で数える。opt の形 outside のときだけ使い、同じ日の監視銘柄の候補の後に買う
@@ -1498,7 +1502,7 @@ def main():
         top10_ = {d_: set(sorted(m_, key=lambda k: -m_[k])[:10]) for d_, m_ in elig_.items()}
         ok_out = lambda s_, i, sp: s_["sym"] in elig_.get(s_["date"][i], ())
         ok10_out = lambda s_, i, sp: s_["sym"] in top10_.get(s_["date"][i], ())
-        old2_, bs.STOP_MAX = bs.STOP_MAX, STOP
+        old2_, bs.STOP_MAX = bs.STOP_MAX, stop_of("B")
         try:
             b3o_ = bs.simulate(data, members, bs.O_method3, bs.X_upper_band, cb.START, end, ok=ok_out)
         finally:
@@ -1508,9 +1512,9 @@ def main():
             x = b3_exit(t)
             if x:
                 outs_.append(rec(t["sym"], idx(t["sym"], t["in"]), x[0], t["px"], x[1], "B"))
-        outs_ += from_gen(G(ctx["CR"](10), ctx["above5"], ok_out, STOP, 60), "C")
-        outs_ += from_gen(G(bm2.E_base(2.0), ctx["below50"], ok_out, STOP), "M")
-        outs_ += from_gen(G(ctx["v2o"], ctx["below50"], ok10_out, STOP), "V")
+        outs_ += from_gen(G(ctx["CR"](10), ctx["above5"], ok_out, stop_of("C"), 60), "C")
+        outs_ += from_gen(G(bm2.E_base(2.0), ctx["below50"], ok_out, stop_of("M")), "M")
+        outs_ += from_gen(G(ctx["v2o"], ctx["below50"], ok10_out, stop_of("V")), "V")
         base += [{**t, "x": "out"} for t in outs_]
         print(f"テーマの外: 対象の日 {len(elig_)}日・1日平均 {sum(len(v) for v in elig_.values()) / max(1, len(elig_)):.1f}銘柄、売買 "
               + "、".join(f"{r_} {sum(1 for t in outs_ if t['rule'] == r_)}" for r_ in "BCMV"), file=sys.stderr)
@@ -4934,13 +4938,14 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         break
             if tstop and b["rule"] in tstop[1] and b["i0"] + tstop[0] < b["i1"]:   # 買った日を1日目として tstop[0] 日目の引けで判定し、翌日の寄り付きで売る（backtest_early_exit.py）
                 b = {**b, "i1": b["i0"] + tstop[0], "xp": s["o"][b["i0"] + tstop[0]]}
-            floor = b["px"] * (1 - stop)
+            stop_r = stop_of(b["rule"]) if stop == STOP else stop   # 2026-12-19: BT_STOP_RULE のルールごとの幅（形で stop を変えたときはそちら）
+            floor = b["px"] * (1 - stop_r)
             if close_stop and b["rule"] != "B":   # 押し目以外は引け値で損切り価格以下なら翌日の寄り付きで売る（2026-10-16 の計算し直しで上回った形）
                 for j in range(b["i0"], b["i1"]):
                     if s["c"][j] <= floor and j + 1 < len(s["o"]):
                         b = {**b, "i1": j + 1, "xp": s["o"][j + 1]}
                         break
-            elif b["rule"] != "B" or stop < STOP:
+            elif b["rule"] != "B" or stop_r < stop_of("B"):
                 for j in range(b["i0"], b["i1"]):
                     if s["l"][j] <= floor:
                         b = {**b, "i1": j, "xp": min(s["o"][j] if j > b["i0"] else b["px"], floor)}
@@ -4996,7 +5001,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             out.append({"sym": b["sym"], "in": s["date"][b["i0"]], "out": max(p), "path": p, "rule": b["rule"], "ret": p[max(p)] - 1,
                         "s50": s50(b), "rs": s["rs"][b["i0"] - 1] or 0, "ai": ind.get(b["sym"]) in AI, "first": streak_first(b),
                         "s2": sdd60.get(sd, 0.0) <= -0.10, "sd": sd, "x": b.get("x"),
-                        "stopped": b["xp"] <= b["px"] * (1 - stop) * 1.000001,   # 損切りで終わった（日中の逆指値。窓を開けて下で寄った場合も）
+                        "stopped": b["xp"] <= b["px"] * (1 - stop_r) * 1.000001,   # 損切りで終わった（日中の逆指値。窓を開けて下で寄った場合も）
                         "ichi": b["rule"] not in ("M", "V") or (s["ten"][b["i0"] - 1] is not None and s["kij"][b["i0"] - 1] is not None and s["ten"][b["i0"] - 1] > s["kij"][b["i0"] - 1]),
                         "reg": reg60(s, b["i0"] - 1), **ddh(s, b["i0"] - 1)})
         if os.environ.get("OPT_LOWMEM") == "1":   # 2026-12-04: 全業種で損切りの形を足すとメモリ（約7GB）を超えるので、前の形の売買を捨てる
@@ -6122,7 +6127,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         json.dump(rows_, open(os.environ["OPT_FEATDUMP"], "w"), ensure_ascii=False)
         print(f"合図と状況を書き出し {len(rows_)}件", file=sys.stderr)
         return
-    if os.environ.get("OPT_ROLL"):   # 2026-11-05 ユーザーの指示「エントリーする日付を変えたり、乱数で検証しないと意味ないから検証して。たまたま損切りしなかっただけでは？」
+    def _roll_run(path_):   # 2026-12-19: OPT_ROLL の中身を関数にした（OPT_ROLL_AFTER で、通しの表・年ごと・資金の書き出しと同じ実行の最後にも使う）
         # 始める日をずらし（2015年〜、OPT_ROLL_STEP 取引日ごと）、それぞれ空の枠から OPT_ROLL_WIN 取引日運用した成績を形ごとに書き出す。
         # 今回の分は 2026-09-15〜10-30 の毎日から最終日まで。乱数: 同じ日の候補の買う順番を乱数にし（OPT_ROLL_ORDER=1）、候補の一部を乱数で見送る（OPT_ROLL_SKIP、既定25%）
         import json as _js
@@ -6152,7 +6157,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                 rows_[days[k]] = r_
             out_["forms"][nm_] = rows_
             print("始める日をずらす", nm_, len(rows_), file=sys.stderr)
-        _js.dump(out_, open(os.environ["OPT_ROLL"], "w"), ensure_ascii=False)
+        _js.dump(out_, open(path_, "w"), ensure_ascii=False)
+    if os.environ.get("OPT_ROLL"):   # 2026-11-05 ユーザーの指示「エントリーする日付を変えたり、乱数で検証しないと意味ないから検証して。たまたま損切りしなかっただけでは？」
+        _roll_run(os.environ["OPT_ROLL"])
         return
     if os.environ.get("OPT_TRADELIST"):   # 2026-11-03 ユーザーの質問「運用を始めてから買いの判定をした銘柄で、含み損・損切りは何銘柄か」: その日以降に買う合図の売買を書き出す（株そのもの）
         nm_ = os.environ.get("OPT_REF", forms[-1][0])
@@ -6336,6 +6343,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
     for nm, spec in forms:
         if os.environ.get("OPT_NOTABLE") == "1":   # 2026-12-17: 通しの表を飛ばす（OPT_EQDUMP だけ使うとき）
             break
+        if nm == "今のルール（傾きの小さい順）" and os.environ.get("OPT_SKIPOLD") == "1":   # 2026-12-19: 古いルールを飛ばす
+            continue
         trs, sp = make(spec)
         for s0 in (5000, 7300):
             cg, mm, ii, oo, g3, gs = [], [], [], [], [], []
@@ -6363,6 +6372,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         w("|---|" + "---|" * len(years))
         yend = {y: max(k for k, d in enumerate(days) if d[:4] == y) for y in years}
         for nm, spec in forms:
+            if nm == "今のルール（傾きの小さい順）" and os.environ.get("OPT_SKIPOLD") == "1":   # 2026-12-19: 古いルールを飛ばす
+                continue
             trs, sp = make(spec)
             per_ = {y: [] for y in years}
             for q in range(30):
@@ -6422,6 +6433,25 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         allf["_breadth"] = BREADTH
         _js.dump(allf if os.environ.get("OPT_EQDUMP_ALL") == "1" else allf[REF], open(os.environ["OPT_EQDUMP"], "w"), ensure_ascii=False)
         print("資金を書き出し", os.environ["OPT_EQDUMP"], file=sys.stderr)
+    if os.environ.get("OPT_TAXTAB"):   # 2026-12-19: 同じ実行で、税（20.315%）と手数料込みの通しの成績（REF、乱数30通り×2組の中央値）を json に書き出す
+        import json as _js
+        TAXON = True
+        trs, sp = make(dict(forms)[REF])
+        tt_ = {}
+        for s0 in (5000, 7300):
+            cg, mm, ii, oo, g3 = [], [], [], [], []
+            for q in range(30):
+                g, m = port(trs, s0 + q, days[0], days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"])
+                cg.append(g); mm.append(m)
+                ii.append(port(trs, s0 + q, days[0], is_hi, sp["slots"], sp["cap"], sp["swap"], sp["abn"])[0])
+                oo.append(port(trs, s0 + q, oos_lo, days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"])[0])
+                g3.append(port(trs, s0 + q, l3, days[-1], sp["slots"], sp["cap"], sp["swap"], sp["abn"])[0])
+            tt_[str(s0)] = {"cagr": med(cg), "mdd": med(mm), "is": med(ii), "oos": med(oo), "l3": med(g3)}
+        TAXON = False
+        _js.dump(tt_, open(os.environ["OPT_TAXTAB"], "w"), ensure_ascii=False)
+        print("税込みの表を書き出し", tt_, file=sys.stderr)
+    if os.environ.get("OPT_ROLL_AFTER"):   # 2026-12-19: 同じ実行の最後に、始める日と乱数を変えた確かめ（OPT_ROLL と同じ中身）
+        _roll_run(os.environ["OPT_ROLL_AFTER"])
     if os.environ.get("OPT_DEBUG_EQ"):   # 調べる用: 最初の形の乱数1通りの、指定の日からの資金と保有（OPT_DEBUG_EQ=開始日）
         trs, sp = make(forms[1][1] if len(forms) > 1 else forms[0][1])
         lg = []
