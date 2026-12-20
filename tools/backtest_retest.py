@@ -4828,6 +4828,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         for b in base:
             s = data[b["sym"]]
             g_ = None
+            osd_ = s["date"][b["i0"] - 1] if b["i0"] >= 1 else None   # もとの合図の日（遅らせて買う指値で i0 が変わっても同じ。OPT_COHORT、2026-12-20）
             if bmid and b["rule"] == "B":   # 押し目の利益確定を中央線に（mid_exit）
                 x_ = mid_exit(b, s)
                 if not x_:
@@ -5000,7 +5001,7 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             sd = days[di[s["date"][b["i0"]]] - 1] if di.get(s["date"][b["i0"]]) else s["date"][b["i0"]]
             out.append({"sym": b["sym"], "in": s["date"][b["i0"]], "out": max(p), "path": p, "rule": b["rule"], "ret": p[max(p)] - 1,
                         "s50": s50(b), "rs": s["rs"][b["i0"] - 1] or 0, "ai": ind.get(b["sym"]) in AI, "first": streak_first(b),
-                        "s2": sdd60.get(sd, 0.0) <= -0.10, "sd": sd, "x": b.get("x"),
+                        "s2": sdd60.get(sd, 0.0) <= -0.10, "sd": sd, "x": b.get("x"), "osd": osd_, "px": b["px"],
                         "stopped": b["xp"] <= b["px"] * (1 - stop_r) * 1.000001,   # 損切りで終わった（日中の逆指値。窓を開けて下で寄った場合も）
                         "ichi": b["rule"] not in ("M", "V") or (s["ten"][b["i0"] - 1] is not None and s["kij"][b["i0"] - 1] is not None and s["ten"][b["i0"] - 1] > s["kij"][b["i0"] - 1]),
                         "reg": reg60(s, b["i0"] - 1), **ddh(s, b["i0"] - 1)})
@@ -6096,6 +6097,107 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             trs = [{**t, "path": {d: min(v, 1 + cap_) for d, v in t["path"].items()}} if t.get("path") else t for t in trs]
         return trs, sp
 
+    if os.environ.get("OPT_COHORT"):   # 2026-12-20 ユーザーの指示「検証して」（11月からの日ごとの表を2015年〜の毎日に広げる）
+        # 合図の日ごとに、資金12,000ドル・保有なしから、その日の合図を OPT_REF の形の買う順（約定した日→優先度）で4銘柄まで・同じ業種2銘柄まで・
+        # 同じ銘柄は1つで買い（1銘柄＝資金÷4、2倍ETFは形のとおり案1）、買った日を1日目として H 日目の終値の価値を出す。新しくは買わない。
+        # 持ち方: hold_stop＝損切り（買値の15%下、日中の逆指値。2倍ETFも元の株で判定）だけで売る、hold_nostop＝持ちっぱなし、
+        # rule＝形の売買そのまま（ルールの手じまい＋BT_STOP の損切り）。H 日目に持っている分は売りの手数料も引く。OPT_COHORT=20,60 OPT_COHORT_OUT=ファイル
+        Hs_ = sorted(int(x) for x in os.environ["OPT_COHORT"].split(","))
+        nm_ = os.environ.get("OPT_REF", forms[-1][0])
+        trs, sp = make(dict(forms)[nm_])
+        hst_ = float(os.environ.get("OPT_COHORT_STOP", "0.15"))
+        bysig = {}
+        for t in trs:
+            if t.get("ghost") or not t.get("osd") or t["rule"] not in ("B", "C", "M", "V") or t["in"] not in di:
+                continue
+            bysig.setdefault(t["osd"], []).append(t)
+        last_k = len(days) - 1
+        spos_ = {}
+        def hold_series(t, stop_on, k_end):
+            """買った日から k_end（days の番号）までの、日ごとの価値（買いの手数料込み、売りの手数料なし）と、損切りした日"""
+            s_ = data[t["sym"]]
+            ps_ = spos_.setdefault(t["sym"], {x: i for i, x in enumerate(s_["date"])})
+            k = ps_[t["in"]]
+            px, floor = t["px"], t["px"] * (1 - hst_)
+            o_, l_, c_ = s_["o"], s_["l"], s_["c"]
+            vals, xd, xv = {}, None, None
+            for j in range(k, len(c_)):
+                d = s_["date"][j]
+                if di.get(d, 10 ** 9) > k_end:
+                    break
+                if stop_on and xd is None:
+                    if j > k and o_[j] <= floor:
+                        xd, xv = d, o_[j] / px
+                    elif l_[j] <= floor:
+                        xd, xv = d, min(o_[j] if j > k else px, floor) / px
+                vals[d] = (1 - COST) * (xv if xd is not None else c_[j] / px)
+            if t.get("L") == 2:   # 2倍ETF（lev と同じ: 元の株の日ごとの値動きの2倍、目減りの分を毎日引く。売った後は動かない）
+                fee = drag[t["sym"]] / 252
+                e, pr, pv = 1 - COST, 1 - COST, {}
+                for d in sorted(vals):
+                    if xd is not None and d > xd:
+                        pv[d] = e
+                        continue
+                    e = max(0.0, e * (1 + 2 * (vals[d] / pr - 1)) * (1 - fee))
+                    pr = vals[d]
+                    pv[d] = e
+                vals = pv
+            return vals, xd
+        def at(vals, xd, dE):
+            ks = [d for d in vals if d <= dE]
+            if not ks:
+                return None
+            d = max(ks)
+            return vals[d] * (1 - COST)   # 売った日も、H 日目に持っている分も、売りの手数料を引く
+        def rule_at(t, dE):
+            ks = [d for d in t["path"] if d <= dE]
+            if not ks:
+                return None
+            d = max(ks)
+            return t["path"][d] if d == t["out"] else t["path"][d] * (1 - COST)   # path の売った日は売りの手数料込み。途中は持っている分の売りの手数料を引く
+        rows_ = []
+        from_ = os.environ.get("OPT_COHORT_FROM", "2015-01-01")
+        for D in sorted(bysig):
+            kD = di.get(D)
+            if kD is None or kD + 1 > last_k or D < from_:
+                continue
+            cands = sorted(bysig[D], key=lambda t: (t["in"], t["prio"], t["sym"]))
+            sel, held_ind = [], {}
+            for t in cands:
+                if len(sel) >= 4:
+                    break
+                if any(x["sym"] == t["sym"] for x in sel):
+                    continue
+                g = ind.get(t["sym"])
+                if g and held_ind.get(g, 0) >= 2:
+                    continue
+                sel.append(t)
+                if g:
+                    held_ind[g] = held_ind.get(g, 0) + 1
+            row = {"sd": D, "buy": days[kD + 1], "n": len(cands), "sel": [(t["sym"], t["in"], t["rule"], t.get("L", 1)) for t in sel], "v": {}}
+            for H in Hs_:
+                kE = kD + H
+                if kE > last_k:
+                    continue
+                dE = days[kE]
+                r_ = {}
+                for mode in ("hold_stop", "hold_nostop", "rule"):
+                    tot = 0.0
+                    for t in sel:
+                        if mode == "rule":
+                            v = rule_at(t, dE)
+                        else:
+                            vals, xd = hold_series(t, mode == "hold_stop", kE)
+                            v = at(vals, xd, dE)
+                        tot += (v - 1) if v is not None else 0.0
+                    r_[mode] = tot / 4   # 資金12,000ドルに対する割合（1銘柄＝資金÷4）
+                r_["stops"] = sum(1 for t in sel if hold_series(t, True, kE)[1] is not None)
+                row["v"][str(H)] = r_
+            rows_.append(row)
+        outp = os.environ.get("OPT_COHORT_OUT") or os.path.join(OUTDIR, "cohort.json")
+        json.dump({"ref": nm_, "stop_env": STOP, "last": days[-1], "Hs": Hs_, "rows": rows_}, open(outp, "w", encoding="utf-8"), ensure_ascii=False)
+        print(f"OPT_COHORT: {len(rows_)} 日を {outp} に書いた", file=sys.stderr)
+        return
     if os.environ.get("OPT_DDSPLIT"):   # 2026-11-02 ユーザーの質問「過去の最大の損失と比べて、今回は損切りした分と含み損の割合はどう違うか」
         import statistics as _st
         nm_ = os.environ.get("OPT_REF", forms[-1][0])
