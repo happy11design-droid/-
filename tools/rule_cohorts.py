@@ -18,9 +18,15 @@
 利益金額 = 3,000ドル×（売値÷買値−1−往復0.2%）の合計。利益率 = 利益金額 ÷ 12,000ドル。数値はルールの機械的な当てはめで、Claudeの売買判断は含まない。
 
 使い方:
-  tools/rule_cohorts.py <record.json を置いたディレクトリ> [--from 2026-11-01] [--to YYYY-MM-DD] [--rule-exits] [--out FILE] [--json FILE]
-  記録は Routine用ブランチ: git fetch origin claude/ecstatic-tesla-660dhs && git archive FETCH_HEAD テーマ監視 | tar -x -C <ディレクトリ>
-  株価は Yahoo（theme_scan.fetch_daily）。
+  tools/rule_cohorts.py <record.json を置いたディレクトリ> [--from 2026-11-01] [--to YYYY-MM-DD] [--rule-exits] [--out FILE] [--json FILE] [--cache]
+  株価は Yahoo（theme_scan.fetch_daily）。Yahoo で取れない銘柄はバックテストのデータ（~/.cache/stock_backtest/prices、
+  `python3 tools/backtest_cache.py restore` で戻す）を使う。--cache は Yahoo を使わずデータだけで計算する（Yahoo に届かないセッション用。
+  データにない2倍ETFは元の株で数える）。株価の最終日を必ず書き、古い株価の銘柄があればそう書く（表の上に出る）。
+週次レビュー（tools/theme_review.py の累計）の節8として毎週出る（2026-12-20 ユーザーの指示「置き換えて」。それまでの節8は
+tools/candidate_cohorts.py の、候補を全部同じ金額で買う計算で、ルールどおりではなかった）。
+どのセッションでも（「〇月〇日の候補を買っていたら今日までどうだったか」「日ごとに買った場合」と聞かれたら）:
+  git fetch origin claude/ecstatic-tesla-660dhs && mkdir -p /tmp/rec && git archive FETCH_HEAD テーマ監視 | tar -x -C /tmp/rec
+  python3 tools/backtest_cache.py restore && python3 tools/rule_cohorts.py /tmp/rec/テーマ監視 --from 2026-11-01 [--cache]
 """
 import argparse
 import datetime as dt
@@ -65,8 +71,32 @@ def plan_with(rp, mode, r, c):
         tr.STOP = 0.15
 
 
-def compute(rec_dir, d_from="2026-11-01", d_to=None):
+def _getter(cache_only):
+    from candidate_cohorts import cache_daily
+    yahoo = tr.ts.fetch_daily
+
+    def get(sym):
+        d = None
+        if not cache_only:
+            try:
+                d = yahoo(sym)
+            except Exception:
+                d = None
+        return d or cache_daily(sym)
+    return get
+
+
+def compute(rec_dir, d_from="2026-11-01", d_to=None, cache_only=False):
     recs = tr.load_records(rec_dir)
+    orig = tr.ts.fetch_daily
+    tr.ts.fetch_daily = _getter(cache_only)   # Yahoo で取れない銘柄はバックテストのデータ（終わったら元に戻す）
+    try:
+        return _compute(recs, d_from, d_to)
+    finally:
+        tr.ts.fetch_daily = orig
+
+
+def _compute(recs, d_from, d_to):
     rp = tr.Replay(recs, CAP)
     by_td = {r["trade_date"]: r for r in recs}
     cal = rp.spy["date"]
@@ -83,7 +113,16 @@ def compute(rec_dir, d_from="2026-11-01", d_to=None):
             continue
         sg = rp.sigs(r)
         row["n_sig"] = len(sg)
-        row["n_rec"] = len(r["candidates"]) + len(r.get("omitted") or [])
+        allc = list(r["candidates"]) + list(r.get("omitted") or [])
+        row["n_rec"] = len(allc)
+        why_ = []
+        if any(c.get("pattern", "A") != "A" for c in allc):
+            why_.append("予約B")
+        if any("ワインスタイン" in c["kind"] for c in allc):
+            why_.append("ワインスタイン")
+        if any("日目）" in c["kind"] for c in allc):
+            why_.append("指値の2日目・3日目の再掲")
+        row["excluded"] = why_
         filled = []
         for idx, c in enumerate(sg):
             t = plan_with(rp, "hold_stop", r, c)
@@ -106,14 +145,20 @@ def compute(rec_dir, d_from="2026-11-01", d_to=None):
                 continue
             bought.append(c)
         row["bought"] = [c["sym"] for c in bought]
+        up_ = tr.ts.etf_regime(spy=rp.spy, asof=r["trade_date"])[0] == "上昇"
         for m in MODES:
             for c in bought:
                 t = plan_with(rp, m, r, c)
                 row["res"][m] += AMT * t["ret"]
                 row["det"].append({"mode": m, "sym": c["sym"], "rule": t["rule"], "etf": t["etf"], "buy": t["buy"], "px": t["px"],
                                    "exit_date": t["exit_date"], "exit": t["exit"], "why": t["why"], "ret": t["ret"]})
+                if m == "hold_stop" and up_ and tr.ts.etf2x_of(c["sym"]) and not t["etf"]:
+                    row.setdefault("noetf", []).append(c["sym"])
         rows.append(row)
-    return {"last": rp.last, "rows": rows}
+    used = {x for r in rows for x in r["bought"]}
+    stale = sorted(f"{x}（{rp.data[x]['date'][-1]}）" for x in used if x in rp.data and rp.data[x]["date"][-1] < rp.last)
+    noetf = sorted({x for r in rows for x in r.get("noetf", [])})
+    return {"last": rp.last, "rows": rows, "stale": stale, "noetf": noetf}
 
 
 def _lab(d):
@@ -127,7 +172,7 @@ def table(rows, a="hold_stop", b="hold_nostop"):
         if not r["has_rec"]:
             L.append(f"| {_lab(r['day'])} | 記録なし | | | |")
         elif r["n_sig"] == 0:
-            L.append(f"| {_lab(r['day'])} | {'候補なし' if not r.get('n_rec') else '予約（B）の候補だけ（今は注文しない）'} | | | |")
+            L.append(f"| {_lab(r['day'])} | {'候補なし' if not r.get('n_rec') else '買う候補なし（表には' + '・'.join(r.get('excluded') or ['ほか']) + 'だけ）'} | | | |")
         elif not r["bought"]:
             L.append(f"| {_lab(r['day'])} | 候補あり・買えず | | | |")
         else:
@@ -145,6 +190,27 @@ def table(rows, a="hold_stop", b="hold_nostop"):
     return "\n".join(L)
 
 
+def head(res):
+    t = f"株価の最終日: {res['last']}（利益金額・利益率はこの日の終値まで。まだ持っている銘柄はこの日の終値で数える）"
+    if res.get("stale"):
+        t += f"。**古い株価の銘柄**: {'、'.join(res['stale'])}（その日の終値で数えた）"
+    if res.get("noetf"):
+        t += f"。**2倍ETFの株価が取れず、元の株で数えた銘柄**: {'、'.join(res['noetf'])}"
+    return t
+
+
+def section(rec_dir, d_from="2026-11-01", cache_only=False,
+            title="## 8. 日ごとに、その日の候補をルールどおりに買って今日まで持った場合（損切りあり・なし）"):
+    """週次レビューの節8（2026-12-20〜）"""
+    res = compute(rec_dir, d_from, None, cache_only)
+    return "\n".join([title, "",
+                      "日ごとに別々に、資金12,000ドル・保有なしから、その日の候補をルールどおりに買う（4銘柄まで・1銘柄3,000ドル・同じ業種2銘柄まで・"
+                      "記録の順・パターンAだけ・2倍ETFは案1・急落の底は合図の日の終値の2%下の指値）。その後は新しく買わず、最新の終値まで持つ。"
+                      "損切りあり＝買値の15%下の逆指値で売る、損切りなし＝最新の終値まで持つ。利益率は12,000ドルに対する割合、片道0.1%込み。"
+                      "日付は買った日（朝の報告の日）。著者の判定は使わない（`tools/rule_cohorts.py`）。", "",
+                      head(res), "", table(res["rows"])])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("rec_dir")
@@ -153,9 +219,10 @@ def main():
     ap.add_argument("--rule-exits", action="store_true")
     ap.add_argument("--out")
     ap.add_argument("--json")
+    ap.add_argument("--cache", action="store_true", help="Yahooを使わず、バックテストのデータ（restore したもの）だけで計算する")
     a = ap.parse_args()
-    res = compute(a.rec_dir, a.d_from, a.d_to)
-    txt = [f"株価の最終日: {res['last']}（利益金額・利益率はこの日の終値まで）", "", table(res["rows"])]
+    res = compute(a.rec_dir, a.d_from, a.d_to, a.cache)
+    txt = [head(res), "", table(res["rows"])]
     if a.rule_exits:
         txt += ["", "ルールの手じまいも入れた場合:", "", table(res["rows"], "rule_stop", "rule_nostop")]
     s = "\n".join(txt)

@@ -297,13 +297,14 @@ def cmd_review(a):
             w("\n" + paper_track.section(a.dir, paper_track.START, CAPITAL))
         except Exception as e_:   # 週次レビューを止めない
             w(f"\n## 7. 並行記録（同じ日に始めた仮の資金）\n\n計算できなかった（{type(e_).__name__}: {e_}）")
-        # 日ごとに候補を全部買った場合（今日まで持つ・ルールどおり）。2026-12-03 ユーザーの指示
-        # 「10月1日の候補を買って本日までの成績、10月2日から…を続けた時に判定が正しいのか」
+        # 日ごとに、その日の候補をルールどおりに買って今日まで持った場合（損切りあり・なし）。2026-12-20 ユーザーの指示「置き換えて」
+        # （12/03 の「10月1日の候補を買って本日までの成績、10月2日から…」の計算を、資金12,000ドル・4銘柄の枠・2倍ETF込みのルールどおりに。
+        # それまでの tools/candidate_cohorts.py は候補を全部同じ金額で買う計算で、ルールどおりではなかった）
         try:
-            import candidate_cohorts as cc_
-            w("\n" + cc_.section(cc_.compute(cc_.load_records(a.dir), lambda s_: data.get(s_) or fetch_daily(s_))))
+            import rule_cohorts as rc_
+            w("\n" + rc_.section(a.dir))
         except Exception as e_:   # 週次レビューを止めない
-            w(f"\n## 8. 日ごとに候補を買った場合\n\n計算できなかった（{type(e_).__name__}: {e_}）")
+            w(f"\n## 8. 日ごとに、その日の候補をルールどおりに買って今日まで持った場合（損切りあり・なし）\n\n計算できなかった（{type(e_).__name__}: {e_}）")
         # 守りの形（V60d10e20）の答え合わせ。ルールは変えずに記録だけ（2026-12-07 ユーザーの指示「検証して」の確かめ3）
         try:
             import replay_defense as rd_
