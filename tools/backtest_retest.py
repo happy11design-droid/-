@@ -5062,6 +5062,9 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         cb_ = next((t["cb"] for t in trs if t.get("cb")), None)   # 2026-11-05: 損切りが続いたら止める (直近 w 件, うち k 件以上が損切り＝損で終わった売買, 止める取引日数)
         cb_hist, cb_until = [], -1
         cb_start, cb_on = -1, False   # 再開の合図で止める形（cb_[3]）: 止めた日の番号と、止めているかどうか
+        # 2026-12-20 ユーザーの指示「検証して」: 損切り（15%の逆指値）で売った日から n 取引日は、空いた枠で（"slot"）か全部の枠で（"all"）新しく買わない
+        cool_ = next((t["cool"] for t in trs if t.get("cool")), None)
+        cool_end = []
         rsv_ = next((t["rsv"] for t in trs if t.get("rsv")), None)   # 2026-12-17: 資金を分ける（ふだんは base の金額、明らかな底の翌日から win 取引日は枠を大きく・保有に買い増し）
         rsv_win, rsv_add = set(), set()
         if rsv_ and rsv_["sig"]:
@@ -5127,6 +5130,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                         rz_ += h["size"] * (h["v"] - 1)
                     if log is not None:
                         log.append((h["t"]["in"], d, "stop" if h["t"].get("stopped") else "rule", h["t"]["sym"]))
+                    if cool_ and h["t"].get("stopped") and h["t"]["rule"] not in ("S", "R"):
+                        cool_end.append(di[d] + cool_[0])
                     if ls_ and h["t"]["rule"] not in ("S", "R"):
                         ls_hist.append(h["v"] < 1.0)
                     if cb_ and h["t"]["rule"] not in ("S", "R"):   # 「損切り」＝損で終わった売買すべて（ルールの手じまいの損も含む。2026-10-14 ユーザーと決めた数え方。11/05 に直した。以前は15%の損切りだけを数えていた）
@@ -5172,6 +5177,10 @@ def opt_stage(base, data, sim, days, ind, cache, part):
                     continue
                 if cb_ and di[d] < cb_until and t["rule"] not in ("S", "R"):   # 損切りが続いたので止めている間は新しく買わない
                     continue
+                if cool_ and t["rule"] not in ("S", "R"):
+                    nblk_ = sum(1 for e_ in cool_end if di[d] < e_)
+                    if nblk_ and (cool_[1] == "all" or nslot(held) + ghost_n + nblk_ >= slots):
+                        continue
                 if t.get("maxheld") and nslot(held) + ghost_n >= t["maxheld"]:   # 下げの局面では保有をこの数まで（2026-11-02）
                     continue
                 if t.get("weak") and sum(1 for h in held if h["t"].get("weak")) >= t["weakcap"]:   # 弱い87銘柄は同時にこの数まで（2026-11-22）
@@ -5459,6 +5468,12 @@ def opt_stage(base, data, sim, days, ind, cache, part):
           "SOX200②SOXが200日線の5%上より下の間はテーマの押し目・急落の底を買わない": {"skip": ("sox200n5", "theme_rev")},
           "SOX200③SOXが200日線より下で50日線が下向きの間はテーマの押し目・急落の底を買わない": {"skip": ("sox200dn", "theme_rev")},
           "損切りが続いたら止める①3回続いたら10取引日止める": {"cb": (3, 3, 10)},
+          "損切りの後3取引日は空いた枠で買わない": {"cool": (3, "slot")},
+          "損切りの後5取引日は空いた枠で買わない": {"cool": (5, "slot")},
+          "損切りの後10取引日は空いた枠で買わない": {"cool": (10, "slot")},
+          "損切りの後3取引日は新しく買わない": {"cool": (3, "all")},
+          "損切りの後5取引日は新しく買わない": {"cool": (5, "all")},
+          "損切りの後10取引日は新しく買わない": {"cool": (10, "all")},
           "資金で止める①資金が最高値から15%下げたら全部売りSOXが20日線を上回るまで止める": {"ddstop": 0.15},
           "資金で止める②資金が最高値から20%下げたら全部売りSOXが20日線を上回るまで止める": {"ddstop": 0.20},
           "損切りを近く①警告かS2の日の合図は損切り8%": {"tightstop": ("warn", 0.08)},
@@ -5849,6 +5864,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
             trs = [{**t, "ddstop": sp["ddstop"]} for t in trs]
         if sp.get("cb"):   # 2026-11-05: 損切りが続いたら止める（port で判定）
             trs = [{**t, "cb": sp["cb"]} for t in trs]
+        if sp.get("cool"):   # 2026-12-20: 損切りの後 n 取引日は新しく買わない（port で判定）
+            trs = [{**t, "cool": sp["cool"]} for t in trs]
         if sp.get("voltarget"):   # 2026-11-05: ボラティリティ・ターゲティング。合図の日の SOX の20日の値動きの大きさ（年率）が目標を超えるほど、買う金額を減らす（目標÷実際、最小0.25）。残りは現金
             tgt_ = sp["voltarget"]
             trs = [{**t, "szm": max(0.25, min(1.0, tgt_ / SOXVOL[t["sd"]])) if SOXVOL.get(t["sd"]) else 1.0} for t in trs]
