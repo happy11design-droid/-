@@ -6136,7 +6136,8 @@ def opt_stage(base, data, sim, days, ind, cache, part):
         win_, step_, nse_ = int(os.environ.get("OPT_ROLL_WIN", "60")), int(os.environ.get("OPT_ROLL_STEP", "5")), int(os.environ.get("OPT_ROLL_SEEDS", "10"))
         _RF.update(skip=float(os.environ.get("OPT_ROLL_SKIP", "0.25")), order=os.environ.get("OPT_ROLL_ORDER", "1") == "1", cblog=True, open_ok=True)
         k15 = next(k for k, d in enumerate(days) if d >= "2015-01-02")
-        rec_ = {k for k, d in enumerate(days) if "2026-09-15" <= d <= "2026-10-30"}
+        rf_, rt_ = (os.environ.get("OPT_ROLL_REC") or "2026-09-15,2026-10-30").split(",")   # 2026-12-19: 毎日始める今回の分の期間を変えられるようにした
+        rec_ = {k for k, d in enumerate(days) if rf_ <= d <= rt_}
         ks_ = sorted(set(range(k15, len(days) - 11, step_)) | rec_)
         out_ = {"days": days, "win": win_, "skip": _RF["skip"], "order": _RF["order"], "forms": {}}
         for nm_, spec_ in forms:

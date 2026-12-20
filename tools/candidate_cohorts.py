@@ -7,6 +7,7 @@
 2つの持ち方:
   (1) 今日まで持つ: 買った日から最新の終値まで持ちっぱなし（ユーザーの指定）
   (2) ルールどおり: 損切り15%（日中の逆指値）＋ルールの手じまい（引けで成立→翌日の寄り付き）。theme_review.follow と同じ
+  （--json の行には、損切りなし・ルールの手じまいだけの結果も rule_ns_ret などで入る。2026-12-19）
 買い方（theme_review の節2と同じ。ただし予約（B）は約定の記録ではなく、値段が届いたかで機械的に約定させる）:
   A（成行）= 翌日の寄り付き。上限（limit）を超えたら買わない
   急落の底（A、limit_buy あり。2026-11-03〜）= 合図の日の終値の2%下に指値、3取引日。先に終値が5日線を上回ったら取り消し。2日目・3日目の再掲は数えない
@@ -123,10 +124,12 @@ def compute(recs, getdata, asof=None):
             last = len(s["c"]) - 1
             rule = {"急落": "急落"}.get(row["rule"], row["rule"])
             od, op, why = follow(rule, s, k, px, px * (1 - STOP))
+            od2, op2, why2 = follow(rule, s, k, px, 0.0)   # 2026-12-19: 損切りなし（ルールの手じまいだけ）と比べるため
             rows.append({**row, "status": "約定", "buy_date": s["date"][k], "buy": px, "last_date": s["date"][last],
                          "last": s["c"][last], "hold": s["c"][last] / px - 1 - 2 * COST,
                          "low": min(s["l"][j] for j in range(k, last + 1)) / px - 1,
-                         "exit_date": od, "exit": op, "why": why, "rule_ret": op / px - 1 - 2 * COST})
+                         "exit_date": od, "exit": op, "why": why, "rule_ret": op / px - 1 - 2 * COST,
+                         "exit_ns_date": od2, "exit_ns": op2, "why_ns": why2, "rule_ns_ret": op2 / px - 1 - 2 * COST})
     return rows
 
 
