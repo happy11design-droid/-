@@ -1,0 +1,5 @@
+[
+ {"name": "GCPの無料トライアル終了（NotebookLM用のVPS nlm-server）", "date": "2026-12-18", "note": "90日以内にアップグレードしないとVMが自動削除される。GCPコンソールでnlm-serverが残っているか確認し、残っていれば請求を有効化する。解決したら resolved を true にする", "resolved": false},
+ {"name": "ドメイン nlm-server-8823.com の年更新（Porkbun）", "date": "2027-09-19", "note": "年更新 $11.81。切れるとVPSに接続できない"},
+ {"name": "VPSの証明書（Let's Encrypt）の自動更新の確認", "date": "2027-03-01", "note": "certbotの自動更新が動いているか、VPSのSSHで `sudo certbot certificates` を見る（VPSが復旧したあと）", "resolved": false}
+]
