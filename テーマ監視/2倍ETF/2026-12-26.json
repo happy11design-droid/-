@@ -1,0 +1,176 @@
+{
+ "NVDA": {
+  "etf": "NVDU",
+  "drag": -0.1005,
+  "dollar_volume": 66974353
+ },
+ "AVGO": {
+  "etf": "AVL",
+  "drag": -0.103,
+  "dollar_volume": 34247415
+ },
+ "MU": {
+  "etf": "MUU",
+  "drag": -0.1461,
+  "dollar_volume": 686354194
+ },
+ "AMD": {
+  "etf": "AMUU",
+  "drag": -0.1023,
+  "dollar_volume": 16645657
+ },
+ "INTC": {
+  "etf": "LINT",
+  "drag": -0.1153,
+  "dollar_volume": 7645815
+ },
+ "ARM": {
+  "etf": "ARMG",
+  "drag": -0.1487,
+  "dollar_volume": 10733070
+ },
+ "MRVL": {
+  "etf": "MRVU",
+  "drag": -0.1146,
+  "dollar_volume": 14529536
+ },
+ "SMCI": {
+  "etf": "SMCL",
+  "drag": -0.2089,
+  "dollar_volume": 7719917
+ },
+ "DELL": {
+  "etf": "DLLL",
+  "drag": -0.0853,
+  "dollar_volume": 31320509
+ },
+ "AAPL": {
+  "etf": "AAPU",
+  "drag": -0.0967,
+  "dollar_volume": 25134564
+ },
+ "GOOGL": {
+  "etf": "GGLL",
+  "drag": -0.0949,
+  "dollar_volume": 138839339
+ },
+ "MSFT": {
+  "etf": "MSFU",
+  "drag": -0.0961,
+  "dollar_volume": 77497798
+ },
+ "META": {
+  "etf": "FBL",
+  "drag": -0.0935,
+  "dollar_volume": 12477691
+ },
+ "AMZN": {
+  "etf": "AMZU",
+  "drag": -0.1024,
+  "dollar_volume": 53195725
+ },
+ "ORCL": {
+  "etf": "ORCU",
+  "drag": -0.1186,
+  "dollar_volume": 25935840
+ },
+ "PLTR": {
+  "etf": "PTIR",
+  "drag": -0.095,
+  "dollar_volume": 45341985
+ },
+ "NBIS": {
+  "etf": "NBIL",
+  "drag": -0.1354,
+  "dollar_volume": 88215657
+ },
+ "CRWV": {
+  "etf": "CWVX",
+  "drag": -0.1186,
+  "dollar_volume": 23988788
+ },
+ "TSLA": {
+  "etf": "TSLR",
+  "drag": -0.1034,
+  "dollar_volume": 14747783
+ },
+ "APP": {
+  "etf": "APPX",
+  "drag": -0.1043,
+  "dollar_volume": 15334251
+ },
+ "CRWD": {
+  "etf": "CRWL",
+  "drag": -0.191,
+  "dollar_volume": 10465415
+ },
+ "PANW": {
+  "etf": "PALU",
+  "drag": -0.1053,
+  "dollar_volume": 6382564
+ },
+ "RDDT": {
+  "etf": "RDTL",
+  "drag": -0.1767,
+  "dollar_volume": 5053084
+ },
+ "TSM": {
+  "etf": "TSMX",
+  "drag": -0.1295,
+  "dollar_volume": 38713048
+ },
+ "COIN": {
+  "etf": "CONL",
+  "drag": -0.1742,
+  "dollar_volume": 56925564
+ },
+ "MSTR": {
+  "etf": "MSTU",
+  "drag": -0.2507,
+  "dollar_volume": 122410955
+ },
+ "SNDK": {
+  "etf": "SNDU",
+  "drag": -0.2212,
+  "dollar_volume": 84091492
+ },
+ "NOW": {
+  "etf": "NOWL",
+  "drag": -0.1721,
+  "dollar_volume": 30340528
+ },
+ "CRM": {
+  "etf": "CRMG",
+  "drag": -0.1394,
+  "dollar_volume": 6166952
+ },
+ "LITE": {
+  "etf": "LITX",
+  "drag": -0.2756,
+  "dollar_volume": 62139373
+ },
+ "ADBE": {
+  "etf": "ADBG",
+  "drag": -0.1351,
+  "dollar_volume": 6547708
+ },
+ "HOOD": {
+  "etf": "ROBN",
+  "drag": -0.1637,
+  "dollar_volume": 13299813
+ },
+ "NFLX": {
+  "etf": "NFXL",
+  "drag": -0.1,
+  "dollar_volume": 19163783
+ },
+ "WDC": {
+  "etf": "WDCX",
+  "drag": -0.1061,
+  "dollar_volume": 29306780
+ },
+ "_meta": {
+  "updated": "2026-12-25",
+  "max_drag": 0.15
+ }
+}
